@@ -1,0 +1,224 @@
+{
+  "documents": [
+    {
+      "path": "knowledge_base/axios_corpus/LICENSE",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/MIGRATION_GUIDE.md",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/README.md",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/SECURITY.md",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/Axios.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/AxiosError.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/InterceptorManager.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/composeSignals.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/dispatchRequest.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/index.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/mergeConfig.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/code/resolveConfig.js",
+      "repo": "axios",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/docs/features.md",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/docs/first-steps.md",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/docs/index.md",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/axios_corpus/docs/upgrade-guide.md",
+      "repo": "axios",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/incidents/axios-interceptor-incident.md",
+      "repo": "internal",
+      "type": "incident"
+    },
+    {
+      "path": "knowledge_base/incidents/requests-timeout-incident.md",
+      "repo": "internal",
+      "type": "incident"
+    },
+    {
+      "path": "knowledge_base/incidents/ssl-certificate-incident.md",
+      "repo": "internal",
+      "type": "incident"
+    },
+    {
+      "path": "knowledge_base/issues/axios/axios-issue-1174.md",
+      "repo": "axios",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/axios/axios-issue-370.md",
+      "repo": "axios",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/axios/axios-issue-5346.md",
+      "repo": "axios",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/axios/axios-issue-5533.md",
+      "repo": "axios",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/axios/axios-issue-5563.md",
+      "repo": "axios",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/requests/requests-issue-3908.md",
+      "repo": "requests",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/requests/requests-issue-4894.md",
+      "repo": "requests",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/requests/requests-issue-5430.md",
+      "repo": "requests",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/requests/requests-issue-6235.md",
+      "repo": "requests",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/issues/requests/requests-issue-6254.md",
+      "repo": "requests",
+      "type": "issue"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/LICENSE",
+      "repo": "requests",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/README.md",
+      "repo": "requests",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/code/adapters.py",
+      "repo": "requests",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/code/api.py",
+      "repo": "requests",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/code/auth.py",
+      "repo": "requests",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/code/exceptions.py",
+      "repo": "requests",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/code/models.py",
+      "repo": "requests",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/code/sessions.py",
+      "repo": "requests",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/code/utils.py",
+      "repo": "requests",
+      "type": "code"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/docs/advanced.rst",
+      "repo": "requests",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/docs/api.rst",
+      "repo": "requests",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/docs/authentication.rst",
+      "repo": "requests",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/docs/index.rst",
+      "repo": "requests",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/docs/install.rst",
+      "repo": "requests",
+      "type": "doc"
+    },
+    {
+      "path": "knowledge_base/requests_corpus/docs/quickstart.rst",
+      "repo": "requests",
+      "type": "doc"
+    }
+  ]
+}

@@ -8,6 +8,8 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.venv310/
+data/embedding_cache.db
 
 # Node
 node_modules/
