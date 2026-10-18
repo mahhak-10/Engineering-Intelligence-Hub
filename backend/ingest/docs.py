@@ -17,12 +17,11 @@ def heading_level(line: str, extension: str):
 
 def split_markdown(text: str):
     lines = text.splitlines()
-
     sections = []
     current_heading = []
     current_body = []
 
-    for i, line in enumerate(lines):
+    for line in lines:
         result = heading_level(line, ".md")
 
         if result:
@@ -104,13 +103,11 @@ def split_rst(text: str):
 
 def split_large_section(text: str):
     paragraphs = re.split(r"\n\s*\n", text)
-
     chunks = []
     current = ""
 
     for paragraph in paragraphs:
         paragraph = paragraph.strip()
-
         if not paragraph:
             continue
 
@@ -118,11 +115,31 @@ def split_large_section(text: str):
 
         if count_tokens(candidate) <= MAX_TOKENS:
             current = candidate
-        else:
-            if current:
-                chunks.append(current)
+            continue
 
+        if current:
+            chunks.append(current)
+            current = ""
+
+        if count_tokens(paragraph) <= MAX_TOKENS:
             current = paragraph
+        else:
+            # Split oversized paragraphs into bounded token windows.
+            words = paragraph.split()
+            piece = ""
+
+            for word in words:
+                candidate = f"{piece} {word}".strip()
+
+                if count_tokens(candidate) <= MAX_TOKENS:
+                    piece = candidate
+                else:
+                    if piece:
+                        chunks.append(piece)
+                    piece = word
+
+            if piece:
+                current = piece
 
     if current:
         chunks.append(current)

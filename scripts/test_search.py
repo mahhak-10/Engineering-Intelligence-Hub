@@ -1,26 +1,71 @@
-from backend.db import supabase
+
+import json
+
+from backend.db import get_connection
 from backend.embedding_client import EmbeddingClient
 
 
-query = "How do I set a timeout in requests?"
+QUERY = "How do I set a timeout in requests?"
+MATCH_COUNT = 5
 
-client = EmbeddingClient()
-query_embedding = client.embed([query])[0]
 
-result = supabase.rpc(
-    "match_chunks",
-    {
-        "query_embedding": query_embedding,
-        "match_count": 5
-    }
-).execute()
+def main():
+    client = EmbeddingClient()
+    conn = get_connection()
 
-print(f"\nQuery: {query}\n")
+    try:
+        query_embedding = client.embed([QUERY])[0]
 
-for i, row in enumerate(result.data, 1):
-    print(f"--- Result {i} ---")
-    print(f"Similarity: {row.get('similarity')}")
-    print(f"Repo: {row.get('repo')}")
-    print(f"Source: {row.get('source_path')}")
-    print(row.get("text", "")[:500])
-    print()
+        sql = """
+            SELECT
+                chunk_id,
+                source_path,
+                doc_type,
+                repo,
+                heading_path,
+                symbol,
+                start_line,
+                end_line,
+                text,
+                1 - (embedding <=> %s::vector) AS similarity
+            FROM public.chunks
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+        """
+
+        embedding_param = json.dumps(query_embedding)
+
+        cur = conn.cursor()
+
+        try:
+            cur.execute(
+                sql,
+                (embedding_param, embedding_param, MATCH_COUNT),
+            )
+            results = cur.fetchall()
+            columns = [desc[0] for desc in cur.description]
+        finally:
+            cur.close()
+
+        print(f"\nQuery: {QUERY}\n")
+
+        for i, values in enumerate(results, 1):
+            row = dict(zip(columns, values))
+
+            print(f"--- Result {i} ---")
+            print(f"Similarity: {row['similarity']:.4f}")
+            print(f"Repo: {row['repo']}")
+            print(f"Source: {row['source_path']}")
+            print(f"Heading: {row['heading_path']}")
+            print(f"Text:\n{row['text'][:500]}")
+            print()
+
+        print(f"Results returned: {len(results)}")
+
+    finally:
+        conn.close()
+        client.cache.close()
+
+
+if __name__ == "__main__":
+    main()

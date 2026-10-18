@@ -1,0 +1,477 @@
+{
+  "full45": {
+    "hybrid": {
+      "summary": {
+        "answerable": {
+          "count": 33,
+          "hit_at_1": 0.4242,
+          "hit_at_3": 0.5455,
+          "hit_at_5": 0.6667,
+          "hit_at_10": 0.8182,
+          "mrr": 0.5235,
+          "source_recall_at_5": 0.596,
+          "source_recall_at_10": 0.6692,
+          "multi_source_question_count": 11,
+          "all_expected_sources_at_5": 0.0909,
+          "all_expected_sources_at_10": 0.0909
+        },
+        "unanswerable": {
+          "count": 12,
+          "top1_score_mean": 0.7025,
+          "top1_score_median": 0.7123,
+          "top1_score_p50": 0.7123,
+          "top1_score_p95": 0.7579,
+          "retriever_returns_candidates_without_abstention": true,
+          "retrieved_count_mean": 10,
+          "max_top1_score": 0.7672
+        },
+        "top1_score_comparison": {
+          "answerable_mean": 0.793,
+          "unanswerable_mean": 0.7025
+        },
+        "latency_ms": {
+          "p50": 2025.284,
+          "p95": 3942.6282,
+          "mean": 2271.13
+        },
+        "top1_score_distributions": {
+          "answerable": {
+            "count": 33,
+            "min": 0.7084,
+            "max": 0.9029,
+            "mean": 0.793,
+            "median": 0.7912,
+            "p95": 0.8724
+          },
+          "unanswerable": {
+            "count": 12,
+            "min": 0.5771,
+            "max": 0.7672,
+            "mean": 0.7025,
+            "median": 0.7123,
+            "p95": 0.7579
+          }
+        }
+      },
+      "breakdowns": {
+        "by_type": {
+          "issue_incident": {
+            "count": 14,
+            "hit_at_1": 0.7143,
+            "hit_at_3": 0.9286,
+            "hit_at_5": 1.0,
+            "hit_at_10": 1.0,
+            "mrr": 0.8155,
+            "source_recall_at_5": 0.9524,
+            "source_recall_at_10": 0.9524,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          },
+          "multi_source": {
+            "count": 10,
+            "hit_at_1": 0.2,
+            "hit_at_3": 0.2,
+            "hit_at_5": 0.4,
+            "hit_at_10": 0.8,
+            "mrr": 0.3033,
+            "source_recall_at_5": 0.2333,
+            "source_recall_at_10": 0.375,
+            "multi_source_question_count": 10,
+            "all_expected_sources_at_5": 0.1,
+            "all_expected_sources_at_10": 0.1
+          },
+          "single_source": {
+            "count": 9,
+            "hit_at_1": 0.2222,
+            "hit_at_3": 0.3333,
+            "hit_at_5": 0.4444,
+            "hit_at_10": 0.5556,
+            "mrr": 0.3139,
+            "source_recall_at_5": 0.4444,
+            "source_recall_at_10": 0.5556,
+            "multi_source_question_count": 0,
+            "all_expected_sources_at_5": null,
+            "all_expected_sources_at_10": null
+          }
+        },
+        "by_repo": {
+          "axios": {
+            "count": 17,
+            "hit_at_1": 0.2941,
+            "hit_at_3": 0.2941,
+            "hit_at_5": 0.4706,
+            "hit_at_10": 0.7059,
+            "mrr": 0.3696,
+            "source_recall_at_5": 0.3333,
+            "source_recall_at_10": 0.4167,
+            "multi_source_question_count": 10,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          },
+          "requests": {
+            "count": 19,
+            "hit_at_1": 0.4211,
+            "hit_at_3": 0.5263,
+            "hit_at_5": 0.6316,
+            "hit_at_10": 0.8947,
+            "mrr": 0.5346,
+            "source_recall_at_5": 0.5789,
+            "source_recall_at_10": 0.7061,
+            "multi_source_question_count": 8,
+            "all_expected_sources_at_5": 0.125,
+            "all_expected_sources_at_10": 0.125
+          },
+          "unknown": {
+            "count": 5,
+            "hit_at_1": 0.4,
+            "hit_at_3": 0.8,
+            "hit_at_5": 0.8,
+            "hit_at_10": 1.0,
+            "mrr": 0.5667,
+            "source_recall_at_5": 0.8,
+            "source_recall_at_10": 0.85,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          }
+        },
+        "by_expected_source_type": {
+          "code": {
+            "count": 15,
+            "hit_at_1": 0.2667,
+            "hit_at_3": 0.2667,
+            "hit_at_5": 0.4667,
+            "hit_at_10": 0.6667,
+            "mrr": 0.3406,
+            "source_recall_at_5": 0.3111,
+            "source_recall_at_10": 0.3833,
+            "multi_source_question_count": 10,
+            "all_expected_sources_at_5": 0.1,
+            "all_expected_sources_at_10": 0.1
+          },
+          "doc": {
+            "count": 10,
+            "hit_at_1": 0.3,
+            "hit_at_3": 0.4,
+            "hit_at_5": 0.5,
+            "hit_at_10": 0.9,
+            "mrr": 0.4292,
+            "source_recall_at_5": 0.4,
+            "source_recall_at_10": 0.6167,
+            "multi_source_question_count": 6,
+            "all_expected_sources_at_5": 0.1667,
+            "all_expected_sources_at_10": 0.1667
+          },
+          "incident": {
+            "count": 5,
+            "hit_at_1": 0.4,
+            "hit_at_3": 0.8,
+            "hit_at_5": 0.8,
+            "hit_at_10": 1.0,
+            "mrr": 0.5667,
+            "source_recall_at_5": 0.8,
+            "source_recall_at_10": 0.85,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          },
+          "issue": {
+            "count": 10,
+            "hit_at_1": 0.8,
+            "hit_at_3": 0.9,
+            "hit_at_5": 1.0,
+            "hit_at_10": 1.0,
+            "mrr": 0.875,
+            "source_recall_at_5": 0.9333,
+            "source_recall_at_10": 0.9333,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          }
+        }
+      },
+      "json": "hybrid_v0.0.1_cap2.json",
+      "markdown": "hybrid_v0.0.1_cap2.md"
+    },
+    "vector": {
+      "summary": {
+        "answerable": {
+          "count": 33,
+          "hit_at_1": 0.6061,
+          "hit_at_3": 0.7879,
+          "hit_at_5": 0.7879,
+          "hit_at_10": 0.8788,
+          "mrr": 0.695,
+          "source_recall_at_5": 0.7146,
+          "source_recall_at_10": 0.7551,
+          "multi_source_question_count": 11,
+          "all_expected_sources_at_5": 0.0909,
+          "all_expected_sources_at_10": 0.0909
+        },
+        "unanswerable": {
+          "count": 12,
+          "top1_score_mean": 0.7226,
+          "top1_score_median": 0.7346,
+          "top1_score_p50": 0.7346,
+          "top1_score_p95": 0.781,
+          "retriever_returns_candidates_without_abstention": true,
+          "retrieved_count_mean": 10,
+          "max_top1_score": 0.7853
+        },
+        "top1_score_comparison": {
+          "answerable_mean": 0.8154,
+          "unanswerable_mean": 0.7226
+        },
+        "latency_ms": {
+          "p50": 1660.177,
+          "p95": 2995.097,
+          "mean": 1830.487
+        },
+        "top1_score_distributions": {
+          "answerable": {
+            "count": 33,
+            "min": 0.7412,
+            "max": 0.9029,
+            "mean": 0.8154,
+            "median": 0.8097,
+            "p95": 0.8751
+          },
+          "unanswerable": {
+            "count": 12,
+            "min": 0.5956,
+            "max": 0.7853,
+            "mean": 0.7226,
+            "median": 0.7346,
+            "p95": 0.781
+          }
+        }
+      },
+      "breakdowns": {
+        "by_type": {
+          "issue_incident": {
+            "count": 14,
+            "hit_at_1": 0.9286,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "hit_at_10": 1.0,
+            "mrr": 0.9524,
+            "source_recall_at_5": 0.9524,
+            "source_recall_at_10": 0.9524,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          },
+          "multi_source": {
+            "count": 10,
+            "hit_at_1": 0.3,
+            "hit_at_3": 0.4,
+            "hit_at_5": 0.4,
+            "hit_at_10": 0.7,
+            "mrr": 0.3935,
+            "source_recall_at_5": 0.225,
+            "source_recall_at_10": 0.3583,
+            "multi_source_question_count": 10,
+            "all_expected_sources_at_5": 0.1,
+            "all_expected_sources_at_10": 0.1
+          },
+          "single_source": {
+            "count": 9,
+            "hit_at_1": 0.4444,
+            "hit_at_3": 0.8889,
+            "hit_at_5": 0.8889,
+            "hit_at_10": 0.8889,
+            "mrr": 0.6296,
+            "source_recall_at_5": 0.8889,
+            "source_recall_at_10": 0.8889,
+            "multi_source_question_count": 0,
+            "all_expected_sources_at_5": null,
+            "all_expected_sources_at_10": null
+          }
+        },
+        "by_repo": {
+          "axios": {
+            "count": 17,
+            "hit_at_1": 0.4706,
+            "hit_at_3": 0.5882,
+            "hit_at_5": 0.5882,
+            "hit_at_10": 0.7647,
+            "mrr": 0.5452,
+            "source_recall_at_5": 0.4461,
+            "source_recall_at_10": 0.5245,
+            "multi_source_question_count": 10,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          },
+          "requests": {
+            "count": 19,
+            "hit_at_1": 0.5789,
+            "hit_at_3": 0.7895,
+            "hit_at_5": 0.7895,
+            "hit_at_10": 0.8421,
+            "mrr": 0.6732,
+            "source_recall_at_5": 0.6974,
+            "source_recall_at_10": 0.7325,
+            "multi_source_question_count": 8,
+            "all_expected_sources_at_5": 0.125,
+            "all_expected_sources_at_10": 0.125
+          },
+          "unknown": {
+            "count": 5,
+            "hit_at_1": 1.0,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "hit_at_10": 1.0,
+            "mrr": 1.0,
+            "source_recall_at_5": 0.85,
+            "source_recall_at_10": 0.85,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          }
+        },
+        "by_expected_source_type": {
+          "code": {
+            "count": 15,
+            "hit_at_1": 0.4667,
+            "hit_at_3": 0.6667,
+            "hit_at_5": 0.6667,
+            "hit_at_10": 0.8667,
+            "mrr": 0.5845,
+            "source_recall_at_5": 0.5056,
+            "source_recall_at_10": 0.5944,
+            "multi_source_question_count": 10,
+            "all_expected_sources_at_5": 0.1,
+            "all_expected_sources_at_10": 0.1
+          },
+          "doc": {
+            "count": 10,
+            "hit_at_1": 0.3,
+            "hit_at_3": 0.6,
+            "hit_at_5": 0.6,
+            "hit_at_10": 0.7,
+            "mrr": 0.4458,
+            "source_recall_at_5": 0.5,
+            "source_recall_at_10": 0.5667,
+            "multi_source_question_count": 6,
+            "all_expected_sources_at_5": 0.1667,
+            "all_expected_sources_at_10": 0.1667
+          },
+          "incident": {
+            "count": 5,
+            "hit_at_1": 1.0,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "hit_at_10": 1.0,
+            "mrr": 1.0,
+            "source_recall_at_5": 0.85,
+            "source_recall_at_10": 0.85,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          },
+          "issue": {
+            "count": 10,
+            "hit_at_1": 0.9,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "hit_at_10": 1.0,
+            "mrr": 0.9333,
+            "source_recall_at_5": 0.9333,
+            "source_recall_at_10": 0.9333,
+            "multi_source_question_count": 1,
+            "all_expected_sources_at_5": 0.0,
+            "all_expected_sources_at_10": 0.0
+          }
+        }
+      },
+      "json": "vector_v0.0.4_cap2.json",
+      "markdown": "vector_v0.0.4_cap2.md"
+    }
+  },
+  "cap_comparison": {
+    "evaluation_questions": 18,
+    "judgment_file": "evaluation/reviews/chunk_judgments_v0.2_cap2_validated.json",
+    "cap1_hybrid": {
+      "answerable_question_count": 18,
+      "mean_latency_ms": 0.0,
+      "hit_at_1": 0.5,
+      "direct_hit_at_1": 0.5,
+      "hit_at_5": 0.7778,
+      "direct_hit_at_5": 0.7222,
+      "hit_at_10": 0.8889,
+      "direct_hit_at_10": 0.8333,
+      "mrr": 0.6312,
+      "ndcg_at_10": 0.3277,
+      "relevant_chunk_recall_at_10": 0.2456
+    },
+    "cap2_hybrid": {
+      "answerable_question_count": 18,
+      "mean_latency_ms": 0.0,
+      "hit_at_1": 0.5,
+      "direct_hit_at_1": 0.5,
+      "hit_at_5": 0.9444,
+      "direct_hit_at_5": 0.8333,
+      "hit_at_10": 1,
+      "direct_hit_at_10": 0.9444,
+      "mrr": 0.6894,
+      "ndcg_at_10": 0.4724,
+      "relevant_chunk_recall_at_10": 0.4938
+    }
+  },
+  "judgment_audit": {
+    "original_v0_2_preserved": true,
+    "expanded_cap2_preserved": true,
+    "validated_version": "v0.2-cap2-validated-2026-10-18",
+    "full_text_checked_questions": [
+      "q001",
+      "q002",
+      "q007",
+      "q008",
+      "q010",
+      "q013",
+      "q014",
+      "q018",
+      "q026"
+    ],
+    "corrections": [
+      {
+        "question": "q001",
+        "chunk_id": "56aeb099ef07641b1d83919a74b9f8f95c1f51b54ef8d81d877de88edc0defa7",
+        "previous_grade": 1,
+        "validated_grade": 0,
+        "reason": "The full chunk is a list of concepts (timeouts, HTTPAdapter, streaming) and does not explain how Session chooses an adapter."
+      },
+      {
+        "question": "q008",
+        "chunk_id": "58b95ec923d40bee2ff0fd59f2bd7e104d3972330e08365fd81c01478e14086e",
+        "previous_grade": 1,
+        "validated_grade": 0,
+        "reason": "The full chunk concerns timeout error interception and explicitly recommends retrieving implementation files; it does not explain ejecting/removing an interceptor."
+      },
+      {
+        "question": "q018",
+        "chunk_id": "2ef5975650e2cfa6e3bb68bfa64cec6000edb701bd7f6b170b28d48f0b065f01",
+        "previous_grade": 2,
+        "validated_grade": 0,
+        "reason": "Axios._request lines 230-260 only dispatches interceptor chains; it contains no config merge or shared-default evidence."
+      }
+    ]
+  },
+  "recommendation": "Keep source cap 2 for the next experiment based on the 18-question validated chunk-level comparison. Keep vector and hybrid available; vector leads the 45-question path-level comparison, but path judgments are imperfect and the chunk-judged slice is limited.",
+  "database_integrity": {
+    "database_rows": 641,
+    "distinct_chunk_ids": 641,
+    "database_ids_match_local_chunks": true,
+    "embedding_dimensions": [
+      384
+    ],
+    "null_embeddings": 0,
+    "null_fts": 0,
+    "indexes": [
+      "chunks_embedding_hnsw (hnsw, vector_cosine_ops)",
+      "chunks_fts_gin (gin)",
+      "chunks_pkey (unique btree)"
+    ]
+  }
+}

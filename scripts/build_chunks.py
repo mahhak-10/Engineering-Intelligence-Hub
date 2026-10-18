@@ -24,7 +24,7 @@ def route_chunker(source_path, doc_type, text):
     suffix = Path(source_path).suffix.lower()
 
     if doc_type == "doc":
-        return chunk_document(text, source_path)
+        return chunk_document(text, Path(source_path).suffix.lower())
 
     if doc_type == "code":
         if suffix == ".py":

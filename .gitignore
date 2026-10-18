@@ -26,3 +26,17 @@ Thumbs.db
 
 # Logs
 *.log
+# Local ML models
+models/
+
+# Test and evaluation artifacts
+.pytest_cache/
+evaluation/results/
+
+# Local certificates and temporary diagnostics
+certs/
+scripts/test_anon_rest.py
+scripts/test_embedding_compatibility.py
+scripts/test_onnx_model.py
+scripts/test_pg8000.py
+scripts/test_postgres.py
