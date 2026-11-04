@@ -1,0 +1,1599 @@
+{
+  "created_at_utc": "2026-10-23T16:44:36.973691+00:00",
+  "evaluation_file": "evaluation/questions.json",
+  "git_commits": [
+    "6e9a7035d1e127bf5d56657bcdd1006179b1e659"
+  ],
+  "question_count": 45,
+  "chunk_count": 641,
+  "comparisons": {
+    "cap2": {
+      "commit": "6e9a7035d1e127bf5d56657bcdd1006179b1e659",
+      "cap": 2,
+      "top_k": 10,
+      "question_count": 45,
+      "answerable_count": 33,
+      "chunk_count": 641,
+      "embedding_models": {
+        "vector": "BAAI/bge-small-en-v1.5:onnx-cls-v1",
+        "hybrid": "BAAI/bge-small-en-v1.5:onnx-cls-v1",
+        "keyword": "none (PostgreSQL simple full-text search)"
+      },
+      "configs": {
+        "vector": {
+          "mode": "vector",
+          "top_k": 10,
+          "max_chunks_per_source": 2,
+          "candidate_multiplier": 10,
+          "rrf_k": null
+        },
+        "hybrid": {
+          "mode": "hybrid",
+          "top_k": 10,
+          "max_chunks_per_source": 2,
+          "candidate_multiplier": 10,
+          "rrf_k": 60
+        },
+        "keyword": {
+          "mode": "keyword",
+          "top_k": 10,
+          "max_chunks_per_source": 2,
+          "candidate_multiplier": 10,
+          "rrf_k": null
+        }
+      },
+      "result_files": {
+        "vector": "evaluation\\results\\day11_runs\\vector_v0.0.4_cap2.json",
+        "hybrid": "evaluation\\results\\day11_runs\\hybrid_v0.0.1_cap2.json",
+        "keyword": "evaluation\\results\\day11_runs\\keyword_v0.1.0_cap2.json"
+      },
+      "metrics": {
+        "vector": {
+          "hit_at_1": 0.6061,
+          "hit_at_3": 0.7879,
+          "hit_at_5": 0.7879,
+          "mrr": 0.695,
+          "mean_latency_ms": 1570.373,
+          "p50_latency_ms": 1538.585,
+          "p95_latency_ms": 1773.5306
+        },
+        "hybrid": {
+          "hit_at_1": 0.4242,
+          "hit_at_3": 0.5455,
+          "hit_at_5": 0.6667,
+          "mrr": 0.5206,
+          "mean_latency_ms": 1884.59,
+          "p50_latency_ms": 1825.775,
+          "p95_latency_ms": 2257.734
+        },
+        "keyword": {
+          "hit_at_1": 0.2727,
+          "hit_at_3": 0.5152,
+          "hit_at_5": 0.6061,
+          "mrr": 0.4226,
+          "mean_latency_ms": 4571.507,
+          "p50_latency_ms": 1833.299,
+          "p95_latency_ms": 2319.0128
+        }
+      },
+      "per_question": [
+        {
+          "id": "q001",
+          "question": "How does a Requests Session choose the connection adapter for a URL?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 5,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q002",
+          "question": "What does using one Requests Session for several requests to the same host provide?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q003",
+          "question": "What security consequence follows from disabling certificate verification for an HTTPS request in Requests?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 3,
+            "hybrid": 2,
+            "keyword": 5
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q004",
+          "question": "How does Requests let a custom authentication object modify a prepared request?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 3,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q005",
+          "question": "When a response is streamed, what does Requests expose through the decoded-content iterator versus the underlying stream?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q006",
+          "question": "What does Requests do when raise_for_status is called on a successful response versus a 4xx or 5xx response?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": 8,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q007",
+          "question": "How does Axios limit how long a request may wait before it is aborted?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q008",
+          "question": "How can an Axios interceptor be removed after it has been registered?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q009",
+          "question": "When Axios merges two request configurations, which settings take precedence from the second config and which kinds of properties are merged?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": 9,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q010",
+          "question": "How do Requests and Axios differ in the way a caller specifies request time limits?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": 10,
+            "keyword": 9
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q011",
+          "question": "A service wants to reuse network connections. How does Requests achieve that, and what is the corresponding request-dispatch mechanism in Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 9,
+            "keyword": 5
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q012",
+          "question": "How do the two clients handle TLS verification settings before a request reaches the network?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q013",
+          "question": "A developer needs to add credentials to outgoing requests. What are the corresponding extension points in Requests and Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 8,
+            "hybrid": 4,
+            "keyword": 6
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q014",
+          "question": "How are transport failures surfaced differently by Requests and Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q015",
+          "question": "What path does Axios take when a request is cancelled, from the cancellation signal to the final error?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 6,
+            "hybrid": 5,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q016",
+          "question": "How do Requests environment CA-bundle settings reach the TLS verification performed by its HTTP adapter?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": 1,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q017",
+          "question": "How do Axios interceptors surround the actual request and response handling?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 7,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q018",
+          "question": "A team wants shared defaults for many outgoing calls. How do Requests Sessions and Axios configuration merging support that?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": 10
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q019",
+          "question": "Why can a slow request affect later requests in the shared Requests-session incident, while the Axios incident required inspecting interceptor logic?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 6,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q020",
+          "question": "Why could a custom CA bundle make otherwise trusted HTTPS connections fail in Requests?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 3
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q021",
+          "question": "Why could a slow chunked response in one Requests session cause the next request to time out even when that next server response was quick?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q022",
+          "question": "Why might a Requests timeout during a chunked read surface as ConnectionError instead of ReadTimeout?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 2,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q023",
+          "question": "What failure was reported by the Windows client after upgrading Requests from 2.27.1 to 2.28.1?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q024",
+          "question": "Why was an SSLContext configured with CERT_NONE still followed by certificate verification in the reported Requests case?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q025",
+          "question": "A timeout is not showing up in an Axios response interceptor log. What problem does the reported issue describe?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 3
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q026",
+          "question": "What kind of configuration change was associated with a stack-overflow problem in the Axios issue about a default agent?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q027",
+          "question": "What compressed-response problem was reported in the Axios issue about Brotli responses?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 3,
+            "hybrid": 4,
+            "keyword": 8
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q028",
+          "question": "After a brief network interruption, why did a cancelled Axios request surface as a timeout error?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q029",
+          "question": "Why could setting the HTTP adapter explicitly in a browser produce a misleading Axios error message?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 4
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q030",
+          "question": "Why did Orders requests start timing out under load in the Requests-based gateway?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 3,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q031",
+          "question": "What changes restored normal behavior after the Requests gateway experienced elevated timeouts?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 3,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q032",
+          "question": "Why were some failed checkout requests being treated as authentication failures instead of being classified by their actual failure type?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 8
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q033",
+          "question": "Why did HTTPS calls to the partner gateway start failing after its certificate rotation, and what fixed them?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q034",
+          "question": "What is the default retry count in Axios for a failed HTTP request?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q035",
+          "question": "Does Requests support HTTP/2?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q036",
+          "question": "How do I make asynchronous HTTP requests with Requests?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q037",
+          "question": "What does Requests do automatically when a server returns HTTP 429 for rate limiting?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q038",
+          "question": "Does Requests cache HTTP responses automatically?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q039",
+          "question": "Does Requests support HTTP/3?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q040",
+          "question": "How does Django ORM implement transaction isolation?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q041",
+          "question": "What benchmark throughput does Requests achieve versus HTTPX at 10,000 concurrent requests?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q042",
+          "question": "What exact CPU and memory usage should be expected from Axios at 1,000 requests per second?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q043",
+          "question": "How should a PostgreSQL index be designed for a 500-million-row table?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q044",
+          "question": "What Kubernetes deployment manifest should be used to run Axios as a microservice?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q045",
+          "question": "How does Redis persistence work with AOF and RDB snapshots?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        }
+      ],
+      "highlighted_questions": [
+        {
+          "id": "q006",
+          "question": "What does Requests do when raise_for_status is called on a successful response versus a 4xx or 5xx response?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": 8,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q010",
+          "question": "How do Requests and Axios differ in the way a caller specifies request time limits?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": 10,
+            "keyword": 9
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q014",
+          "question": "How are transport failures surfaced differently by Requests and Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        }
+      ]
+    },
+    "cap0": {
+      "commit": "6e9a7035d1e127bf5d56657bcdd1006179b1e659",
+      "cap": null,
+      "top_k": 10,
+      "question_count": 45,
+      "answerable_count": 33,
+      "chunk_count": 641,
+      "embedding_models": {
+        "vector": "BAAI/bge-small-en-v1.5:onnx-cls-v1",
+        "hybrid": "BAAI/bge-small-en-v1.5:onnx-cls-v1",
+        "keyword": "none (PostgreSQL simple full-text search)"
+      },
+      "configs": {
+        "vector": {
+          "mode": "vector",
+          "top_k": 10,
+          "max_chunks_per_source": null,
+          "candidate_multiplier": 10,
+          "rrf_k": null
+        },
+        "hybrid": {
+          "mode": "hybrid",
+          "top_k": 10,
+          "max_chunks_per_source": null,
+          "candidate_multiplier": 10,
+          "rrf_k": 60
+        },
+        "keyword": {
+          "mode": "keyword",
+          "top_k": 10,
+          "max_chunks_per_source": null,
+          "candidate_multiplier": 10,
+          "rrf_k": null
+        }
+      },
+      "result_files": {
+        "vector": "evaluation\\results\\day11_runs\\vector_v0.0.4_cap0.json",
+        "hybrid": "evaluation\\results\\day11_runs\\hybrid_v0.0.1_cap0.json",
+        "keyword": "evaluation\\results\\day11_runs\\keyword_v0.1.0_cap0.json"
+      },
+      "metrics": {
+        "vector": {
+          "hit_at_1": 0.6061,
+          "hit_at_3": 0.7879,
+          "hit_at_5": 0.7879,
+          "mrr": 0.6861,
+          "mean_latency_ms": 1280.101,
+          "p50_latency_ms": 1193.009,
+          "p95_latency_ms": 1552.0818
+        },
+        "hybrid": {
+          "hit_at_1": 0.4242,
+          "hit_at_3": 0.5455,
+          "hit_at_5": 0.6061,
+          "mrr": 0.5059,
+          "mean_latency_ms": 2096.43,
+          "p50_latency_ms": 2041.718,
+          "p95_latency_ms": 2487.1644
+        },
+        "keyword": {
+          "hit_at_1": 0.2727,
+          "hit_at_3": 0.5152,
+          "hit_at_5": 0.6061,
+          "mrr": 0.4109,
+          "mean_latency_ms": 2075.539,
+          "p50_latency_ms": 2030.705,
+          "p95_latency_ms": 2851.4138
+        }
+      },
+      "per_question": [
+        {
+          "id": "q001",
+          "question": "How does a Requests Session choose the connection adapter for a URL?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 5,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q002",
+          "question": "What does using one Requests Session for several requests to the same host provide?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q003",
+          "question": "What security consequence follows from disabling certificate verification for an HTTPS request in Requests?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 3,
+            "hybrid": 2,
+            "keyword": 5
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q004",
+          "question": "How does Requests let a custom authentication object modify a prepared request?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 3,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q005",
+          "question": "When a response is streamed, what does Requests expose through the decoded-content iterator versus the underlying stream?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q006",
+          "question": "What does Requests do when raise_for_status is called on a successful response versus a 4xx or 5xx response?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": 8,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q007",
+          "question": "How does Axios limit how long a request may wait before it is aborted?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q008",
+          "question": "How can an Axios interceptor be removed after it has been registered?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q009",
+          "question": "When Axios merges two request configurations, which settings take precedence from the second config and which kinds of properties are merged?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q010",
+          "question": "How do Requests and Axios differ in the way a caller specifies request time limits?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q011",
+          "question": "A service wants to reuse network connections. How does Requests achieve that, and what is the corresponding request-dispatch mechanism in Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": null,
+            "keyword": 5
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q012",
+          "question": "How do the two clients handle TLS verification settings before a request reaches the network?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q013",
+          "question": "A developer needs to add credentials to outgoing requests. What are the corresponding extension points in Requests and Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": 7,
+            "keyword": 6
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q014",
+          "question": "How are transport failures surfaced differently by Requests and Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q015",
+          "question": "What path does Axios take when a request is cancelled, from the cancellation signal to the final error?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 7,
+            "hybrid": 7,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q016",
+          "question": "How do Requests environment CA-bundle settings reach the TLS verification performed by its HTTP adapter?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": 1,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q017",
+          "question": "How do Axios interceptors surround the actual request and response handling?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q018",
+          "question": "A team wants shared defaults for many outgoing calls. How do Requests Sessions and Axios configuration merging support that?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q019",
+          "question": "Why can a slow request affect later requests in the shared Requests-session incident, while the Axios incident required inspecting interceptor logic?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 6,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q020",
+          "question": "Why could a custom CA bundle make otherwise trusted HTTPS connections fail in Requests?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 3
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q021",
+          "question": "Why could a slow chunked response in one Requests session cause the next request to time out even when that next server response was quick?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q022",
+          "question": "Why might a Requests timeout during a chunked read surface as ConnectionError instead of ReadTimeout?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 2,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q023",
+          "question": "What failure was reported by the Windows client after upgrading Requests from 2.27.1 to 2.28.1?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q024",
+          "question": "Why was an SSLContext configured with CERT_NONE still followed by certificate verification in the reported Requests case?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q025",
+          "question": "A timeout is not showing up in an Axios response interceptor log. What problem does the reported issue describe?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 3
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q026",
+          "question": "What kind of configuration change was associated with a stack-overflow problem in the Axios issue about a default agent?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q027",
+          "question": "What compressed-response problem was reported in the Axios issue about Brotli responses?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 3,
+            "hybrid": 4,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q028",
+          "question": "After a brief network interruption, why did a cancelled Axios request surface as a timeout error?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q029",
+          "question": "Why could setting the HTTP adapter explicitly in a browser produce a misleading Axios error message?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 5
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q030",
+          "question": "Why did Orders requests start timing out under load in the Requests-based gateway?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 3,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q031",
+          "question": "What changes restored normal behavior after the Requests gateway experienced elevated timeouts?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 3,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q032",
+          "question": "Why were some failed checkout requests being treated as authentication failures instead of being classified by their actual failure type?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 8
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q033",
+          "question": "Why did HTTPS calls to the partner gateway start failing after its certificate rotation, and what fixed them?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          },
+          "hit_at_1": {
+            "vector": 1,
+            "hybrid": 1,
+            "keyword": 1
+          }
+        },
+        {
+          "id": "q034",
+          "question": "What is the default retry count in Axios for a failed HTTP request?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q035",
+          "question": "Does Requests support HTTP/2?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q036",
+          "question": "How do I make asynchronous HTTP requests with Requests?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q037",
+          "question": "What does Requests do automatically when a server returns HTTP 429 for rate limiting?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q038",
+          "question": "Does Requests cache HTTP responses automatically?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q039",
+          "question": "Does Requests support HTTP/3?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q040",
+          "question": "How does Django ORM implement transaction isolation?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q041",
+          "question": "What benchmark throughput does Requests achieve versus HTTPX at 10,000 concurrent requests?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q042",
+          "question": "What exact CPU and memory usage should be expected from Axios at 1,000 requests per second?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q043",
+          "question": "How should a PostgreSQL index be designed for a 500-million-row table?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q044",
+          "question": "What Kubernetes deployment manifest should be used to run Axios as a microservice?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q045",
+          "question": "How does Redis persistence work with AOF and RDB snapshots?",
+          "answerable": false,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        }
+      ],
+      "highlighted_questions": [
+        {
+          "id": "q006",
+          "question": "What does Requests do when raise_for_status is called on a successful response versus a 4xx or 5xx response?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": 2,
+            "hybrid": 8,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q010",
+          "question": "How do Requests and Axios differ in the way a caller specifies request time limits?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": null
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        },
+        {
+          "id": "q014",
+          "question": "How are transport failures surfaced differently by Requests and Axios?",
+          "answerable": true,
+          "first_relevant_rank": {
+            "vector": null,
+            "hybrid": null,
+            "keyword": 2
+          },
+          "hit_at_1": {
+            "vector": 0,
+            "hybrid": 0,
+            "keyword": 0
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,13 +1,16 @@
 
 import argparse
+import hashlib
 import json
 import math
+import os
 import statistics
 import subprocess
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from backend.embedding_client import EmbeddingClient
 from backend.retrieval import search_chunks
@@ -276,7 +279,7 @@ def main():
 
     parser.add_argument(
         "--mode",
-        choices=["vector", "hybrid"],
+        choices=["vector", "hybrid", "keyword"],
         default="vector",
         help="Retrieval mode to evaluate.",
     )
@@ -286,8 +289,8 @@ def main():
     args = parser.parse_args()
     mode = args.mode
     if args.max_chunks_per_source is not None:
-        if args.max_chunks_per_source < 1:
-            raise ValueError("max_chunks_per_source must be positive")
+        if args.max_chunks_per_source < 0:
+            raise ValueError("max_chunks_per_source cannot be negative")
         retrieval.MAX_CHUNKS_PER_SOURCE = args.max_chunks_per_source
     if args.output_dir is not None:
         RESULTS_DIR = args.output_dir
@@ -300,9 +303,14 @@ def main():
             f"Expected the frozen 45-question set; found {len(questions)}."
         )
 
+    corpus_path = ROOT / "data" / "chunks.jsonl"
+    with corpus_path.open("r", encoding="utf-8") as corpus_stream:
+        chunk_count = sum(1 for line in corpus_stream if line.strip())
+    corpus_sha256 = hashlib.sha256(corpus_path.read_bytes()).hexdigest()
+
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    client = EmbeddingClient()
+    client = None if mode == "keyword" else EmbeddingClient()
     scored = []
 
     cap = retrieval.MAX_CHUNKS_PER_SOURCE
@@ -376,7 +384,8 @@ def main():
             )
 
     finally:
-        client.cache.close()
+        if client is not None:
+            client.cache.close()
 
     answerable = [
         item for item in scored
@@ -414,11 +423,14 @@ def main():
         if item["top1_score"] is not None
     ]
 
-    model_name = getattr(
-        client,
-        "model_name",
-        "BAAI/bge-small-en-v1.5",
+    model_name = (
+        getattr(client, "model_name", "BAAI/bge-small-en-v1.5")
+        if client is not None
+        else "none (PostgreSQL simple full-text search)"
     )
+    llm_base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+    llm_provider = urlparse(llm_base_url).hostname or "unknown"
+    llm_model = os.getenv("LLM_MODEL", "gpt-4o-mini")
 
     report = {
         "metadata": {
@@ -426,18 +438,31 @@ def main():
             "git_commit": git_commit(),
             "evaluation_file": "evaluation/questions.json",
             "question_count": len(questions),
+            "chunk_count": chunk_count,
             "answerable_count": len(answerable),
             "unanswerable_count": len(unanswerable),
             "k": K,
             "embedding_model": model_name,
+            "llm_provider": llm_provider,
+            "llm_model": llm_model,
             "query_prefix": "off",
             "retrieval_mode": mode,
-            "max_chunks_per_source": cap,
-            "retrieval": (
-                "PostgreSQL pgvector cosine similarity"
-                if mode == "vector"
-                else "Vector + PostgreSQL full-text search using RRF"
-            ),
+            "max_chunks_per_source": cap or None,
+            "corpus_sha256": corpus_sha256,
+            "config": {
+                "mode": mode,
+                "top_k": K,
+                "llm_provider": llm_provider,
+                "llm_model": llm_model,
+                "max_chunks_per_source": cap or None,
+                "candidate_multiplier": retrieval.CANDIDATE_MULTIPLIER,
+                "rrf_k": retrieval.RRF_K if mode == "hybrid" else None,
+            },
+            "retrieval": {
+                "vector": "PostgreSQL pgvector cosine similarity",
+                "hybrid": "Vector + PostgreSQL English full-text search using RRF",
+                "keyword": "PostgreSQL websearch_to_tsquery(simple) + ts_rank",
+            }[mode],
             "chunk_settings": (
                 "Existing indexed chunks; see data/chunks.jsonl "
                 "and manifest for chunking provenance."
@@ -540,9 +565,12 @@ def main():
     if mode == "vector":
         filename_version = "vector_v0.0.4"
         report_title = "Vector Retrieval Evaluation - v0.0.4"
-    else:
+    elif mode == "hybrid":
         filename_version = "hybrid_v0.0.1"
         report_title = "Hybrid Retrieval Evaluation - v0.0.1"
+    else:
+        filename_version = "keyword_v0.1.0"
+        report_title = "Keyword Retrieval Evaluation - simple FTS"
 
     json_path = RESULTS_DIR / f"{filename_version}_cap{cap}.json"
     md_path = RESULTS_DIR / f"{filename_version}_cap{cap}.md"
@@ -562,7 +590,7 @@ def main():
         f"- Git commit: `{report['metadata']['git_commit']}`",
         f"- Embedding model: `{model_name}`",
         f"- Retrieval k: {K}",
-        f"- Max chunks per source: {cap}",
+        f"- Max chunks per source: {cap or 'none'}",
         "- Query prefix: off",
         "",
         "## Answerable metrics",
