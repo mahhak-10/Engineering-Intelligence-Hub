@@ -2,6 +2,8 @@
 import logging
 import json
 import os
+import re
+import asyncio
 import time
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -16,14 +18,16 @@ from backend.chat import (
     LLMError,
     LLMNotConfigured,
     OpenAICompatibleClient,
+    build_prompt,
     generate_answer,
     guarded_answer,
+    parse_answer,
     prepare_context,
     public_sources,
 )
 from backend.embedding_client import EmbeddingClient
 from backend.middleware import RequestLimitsMiddleware
-from backend.retrieval import get_source_chunk, search_chunks
+from backend.retrieval import KEYWORD_MODES, get_source_chunk, search_chunks
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -78,14 +82,20 @@ class SearchFilters(BaseModel):
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     match_count: int = Field(default=5, ge=1, le=20)
-    mode: Literal["vector", "hybrid", "keyword"] = "vector"
+    mode: Literal[
+        "vector", "hybrid", "keyword", "keyword_or",
+        "keyword_identifier", "keyword_combined",
+    ] = "vector"
     debug: bool = False
     filters: SearchFilters | None = None
 
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
-    mode: Literal["vector", "hybrid", "keyword"] = "vector"
+    mode: Literal[
+        "vector", "hybrid", "keyword", "keyword_or",
+        "keyword_identifier", "keyword_combined",
+    ] = "vector"
     top_k: int = Field(default=5, ge=1, le=10)
     filters: SearchFilters | None = None
 
@@ -149,7 +159,7 @@ def source(chunk_id: str):
 
 @app.post("/search")
 def search(request: SearchRequest):
-    if embedding_client is None and request.mode != "keyword":
+    if embedding_client is None and request.mode not in KEYWORD_MODES:
         raise HTTPException(
             status_code=503,
             detail="Embedding model is not ready.",
@@ -174,7 +184,7 @@ def search(request: SearchRequest):
                 "mode": request.mode,
                 "text_search_config": (
                     "simple"
-                    if request.mode == "keyword"
+                    if request.mode in KEYWORD_MODES
                     else ("english" if request.mode == "hybrid" else None)
                 ),
                 "filters": request.filters.model_dump(exclude_none=True) if request.filters else {},
@@ -191,7 +201,7 @@ def search(request: SearchRequest):
 
 @app.post("/chat")
 def chat(request: ChatRequest):
-    if embedding_client is None and request.mode != "keyword":
+    if embedding_client is None and request.mode not in KEYWORD_MODES:
         raise HTTPException(status_code=503, detail="Embedding model is not ready.")
     started = time.perf_counter()
     try:
@@ -256,28 +266,143 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=500, detail="Chat request failed") from exc
 
 
-def encode_chat_events(payload, token_size=24):
-    """Encode a completed answer as ordered SSE text fragments plus metadata."""
-    answer = payload["answer"]
-    for offset in range(0, len(answer), token_size):
-        token = answer[offset:offset + token_size]
-        yield f"event: token\ndata: {json.dumps({'token': token}, ensure_ascii=False)}\n\n"
-    final = {key: value for key, value in payload.items() if key != "answer"}
-    yield f"event: final\ndata: {json.dumps(final, ensure_ascii=False)}\n\n"
+def _partial_json_answer(raw, already_emitted=""):
+    """Decode the available prefix of the JSON answer string while it streams."""
+    marker = re.search(r'"answer"\s*:\s*"', raw)
+    if not marker:
+        return already_emitted
+    start = marker.end()
+    escaped = False
+    end = len(raw)
+    closed = False
+    for index in range(start, len(raw)):
+        character = raw[index]
+        if escaped:
+            escaped = False
+        elif character == "\\":
+            escaped = True
+        elif character == '"':
+            end = index
+            closed = True
+            break
+    encoded = raw[start:end]
+    if not closed and encoded.endswith("\\"):
+        encoded = encoded[:-1]
+    decoded = None
+    for cut in range(len(encoded), max(-1, len(encoded) - 7), -1):
+        try:
+            decoded = json.loads('"' + encoded[:cut] + '"')
+            break
+        except json.JSONDecodeError:
+            continue
+    if isinstance(decoded, str) and decoded.startswith(already_emitted):
+        return decoded
+    return already_emitted
+
+
+def _sse(event, payload):
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 @app.post("/chat/stream")
-def chat_stream(request: ChatRequest):
-    """SSE-compatible chat response. Non-streaming /chat remains unchanged."""
-    try:
-        payload = chat(request)
-    except HTTPException as exc:
-        detail = exc.detail
-        def error_event():
-            yield f"event: error\ndata: {json.dumps({'detail': detail})}\n\n"
-        return StreamingResponse(error_event(), media_type="text/event-stream", status_code=exc.status_code)
+async def chat_stream(request: ChatRequest):
+    """Stream provider deltas, validate the final JSON, then send source metadata."""
+    async def events():
+        started = time.perf_counter()
+        try:
+            if embedding_client is None and request.mode not in KEYWORD_MODES:
+                yield _sse("error", {"detail": "Embedding model is not ready."})
+                return
+            retrieved = search_chunks(
+                request.question,
+                request.top_k,
+                embedding_client,
+                mode=request.mode,
+                filters=request.filters.model_dump(exclude_none=True) if request.filters else {},
+            )
+            context_rows, context_truncated = prepare_context(retrieved)
+            threshold = ABSTENTION_THRESHOLDS.get(request.mode)
+            top_score = float(retrieved[0]["similarity"]) if retrieved else None
+            abstention_enabled = chat_abstention_enabled()
+            threshold_rejected = bool(
+                abstention_enabled and threshold is not None
+                and (top_score is None or top_score < threshold)
+            )
+            model_insufficient = None
+            if threshold_rejected:
+                answer = ChatAnswer(
+                    answer="The retrieved evidence is below the configured confidence threshold.",
+                    citations=[], insufficient_evidence=True,
+                )
+                yield _sse("token", {"token": answer.answer})
+            else:
+                llm_client = get_llm_client()
+                messages = build_prompt(request.question, context_rows)
+                raw = ""
+                emitted = ""
+                if hasattr(llm_client, "stream_complete"):
+                    provider_stream = llm_client.stream_complete(messages)
+                    try:
+                        async for delta in provider_stream:
+                            raw += delta
+                            partial = _partial_json_answer(raw, emitted)
+                            if len(partial) > len(emitted):
+                                token = partial[len(emitted):]
+                                emitted = partial
+                                yield _sse("token", {"token": token})
+                    finally:
+                        close_stream = getattr(provider_stream, "aclose", None)
+                        if close_stream is not None:
+                            await close_stream()
+                    try:
+                        answer = parse_answer(raw)
+                    except ValueError:
+                        retry_messages = [
+                            *messages,
+                            {"role": "assistant", "content": raw},
+                            {"role": "user", "content": (
+                                "Your previous output was invalid. Return exactly one valid JSON object "
+                                "with answer (string), citations (array of integers), and "
+                                "insufficient_evidence (boolean). Do not add other keys."
+                            )},
+                        ]
+                        retry_raw = await asyncio.to_thread(llm_client.complete, retry_messages)
+                        answer = parse_answer(retry_raw)
+                        yield _sse("reset", {"answer": answer.answer})
+                        yield _sse("token", {"token": answer.answer})
+                else:
+                    answer = generate_answer(llm_client, request.question, context_rows)
+                    yield _sse("token", {"token": answer.answer})
+                model_insufficient = answer.insufficient_evidence
+                answer = guarded_answer(answer, len(context_rows))
+            final = {
+                "citations": answer.citations,
+                "insufficient_evidence": answer.insufficient_evidence,
+                "sources": public_sources(context_rows),
+                "latency_ms": round((time.perf_counter() - started) * 1000, 3),
+                "context_truncated": context_truncated,
+                "abstention": {
+                    "enabled": abstention_enabled,
+                    "threshold": threshold,
+                    "top_score": top_score,
+                    "threshold_rejected": threshold_rejected,
+                    "model_insufficient_evidence": model_insufficient,
+                    "final_abstained": answer.insufficient_evidence,
+                },
+                "config": {"mode": request.mode, "top_k": request.top_k, "model": get_llm_model_name()},
+            }
+            yield _sse("final", final)
+        except LLMNotConfigured as exc:
+            yield _sse("error", {"detail": str(exc)})
+        except LLMError as exc:
+            logger.exception("Chat streaming failed")
+            yield _sse("error", {"detail": "Chat generation failed"})
+        except Exception as exc:
+            logger.exception("Chat stream request failed")
+            yield _sse("error", {"detail": "Chat request failed"})
+
     return StreamingResponse(
-        encode_chat_events(payload),
+        events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

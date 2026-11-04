@@ -1,0 +1,22 @@
+{
+  "status": "approved_by_human_reviewer",
+  "proposed_additions": [
+    {
+      "id": "h031",
+      "question": "How many seconds does Requests cache a successful HTTP response by default?",
+      "answerable": false,
+      "expected_sources": [],
+      "reference_answer": null,
+      "unanswerable_reason": "The local Requests corpus documents HTTP connection-pool caching and contains cache-control examples, but does not specify automatic response caching or a default response-cache duration."
+    },
+    {
+      "id": "h032",
+      "question": "What default retry count does Axios use for HTTP 503 responses when no retry interceptor is registered?",
+      "answerable": false,
+      "expected_sources": [],
+      "reference_answer": null,
+      "unanswerable_reason": "The Axios corpus includes examples of user-defined retry interceptors but does not specify a built-in default retry count for server errors."
+    }
+  ],
+  "review_note": "The human reviewer approved both additions on 2026-11-04. They are copied into the separate v0.2 held-out set; v0.1 remains unchanged."
+}

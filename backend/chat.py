@@ -1,7 +1,7 @@
 """Grounded chat orchestration and an OpenAI-compatible provider client."""
 import json
 import os
-from typing import Protocol
+from typing import Protocol, AsyncIterator
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -32,7 +32,7 @@ class LLMClient(Protocol):
 class OpenAICompatibleClient:
     """Small OpenAI-compatible chat client, configurable for hosted/local APIs."""
 
-    def __init__(self):
+    def __init__(self, async_transport=None):
         self.api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
         self.base_url = os.getenv(
             "LLM_BASE_URL", "https://api.openai.com/v1"
@@ -40,6 +40,7 @@ class OpenAICompatibleClient:
         self.model_name = os.getenv("LLM_MODEL", "gpt-4o-mini")
         self.timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "30"))
         self.max_retries = 1
+        self.async_transport = async_transport
         if not self.api_key:
             raise LLMNotConfigured("LLM_API_KEY is not configured")
 
@@ -68,6 +69,50 @@ class OpenAICompatibleClient:
             except (httpx.HTTPStatusError, KeyError, IndexError, ValueError) as exc:
                 raise LLMError("LLM provider returned an invalid response") from exc
         raise LLMError("LLM provider request failed after one retry") from last_error
+
+    async def stream_complete(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        """Yield provider-native content deltas from an OpenAI-compatible SSE stream."""
+        payload = {
+            "model": self.model_name,
+            "messages": messages,
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+            "stream": True,
+        }
+        yielded = False
+        for attempt in range(self.max_retries + 1):
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self.timeout_seconds,
+                    transport=self.async_transport,
+                ) as client:
+                    async with client.stream(
+                        "POST",
+                        f"{self.base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        json=payload,
+                    ) as response:
+                        response.raise_for_status()
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                return
+                            try:
+                                event = json.loads(data)
+                                delta = event["choices"][0].get("delta", {}).get("content")
+                            except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+                                raise LLMError("LLM stream returned an invalid event") from exc
+                            if delta:
+                                yielded = True
+                                yield delta
+                return
+            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                if yielded or attempt == self.max_retries:
+                    raise LLMError("LLM provider stream failed") from exc
+            except httpx.HTTPStatusError as exc:
+                raise LLMError("LLM provider rejected the streaming request") from exc
 
 
 class StaticLLMClient:
