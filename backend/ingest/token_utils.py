@@ -1,9 +1,14 @@
+import os
+from pathlib import Path
+
 import tiktoken
 
-from .config import ENCODING_NAME
 
+ROOT = Path(__file__).resolve().parents[2]
+TOKENIZER_CACHE = ROOT / "data" / "tokenizers"
+os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(TOKENIZER_CACHE))
 
-_encoder = tiktoken.get_encoding(ENCODING_NAME)
+_encoder = tiktoken.get_encoding("cl100k_base")
 
 
 def count_tokens(text: str) -> int:
