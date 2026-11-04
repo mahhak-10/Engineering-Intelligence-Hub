@@ -36,10 +36,10 @@ UPSERT_SQL = """
 """
 
 
-def load_chunks():
+def load_chunks(chunks_file=CHUNKS_FILE):
     chunks = []
 
-    with CHUNKS_FILE.open("r", encoding="utf-8") as stream:
+    with chunks_file.open("r", encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, start=1):
             if not line.strip():
                 continue

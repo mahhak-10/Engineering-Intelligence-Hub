@@ -1,4 +1,6 @@
-export type RetrievalMode = "vector" | "hybrid" | "keyword";
+export type RetrievalMode =
+  | "vector" | "hybrid" | "keyword" | "keyword_or"
+  | "keyword_identifier" | "keyword_combined";
 
 export type SearchFilters = {
   repo?: string;
@@ -123,6 +125,9 @@ export async function streamChat(
       const data = JSON.parse(dataLine) as { token?: string; detail?: string } & Omit<ChatResponse, "answer">;
       if (eventName === "token") {
         answer += data.token ?? "";
+        onAnswer(answer);
+      } else if (eventName === "reset") {
+        answer = (data as { answer?: string }).answer ?? "";
         onAnswer(answer);
       } else if (eventName === "final") final = data;
       else if (eventName === "error") throw new Error(data.detail ?? "Chat stream failed.");

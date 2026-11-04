@@ -7,6 +7,7 @@ import os
 import statistics
 import subprocess
 import time
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from urllib.parse import urlparse
 from backend.embedding_client import EmbeddingClient
 from backend.retrieval import search_chunks
 import backend.retrieval as retrieval
+from evaluation.provenance import require_clean_tree
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,10 +91,15 @@ def percentile(values, p):
     return round(result, 4)
 
 
-def score_question(question, results, latency_ms):
+def score_question(question, results, latency_ms, expected_sources_override=None):
+    expected_sources = (
+        expected_sources_override
+        if expected_sources_override is not None
+        else question.get("expected_sources", [])
+    )
     expected = {
         normalize_path(path)
-        for path in question.get("expected_sources", [])
+        for path in expected_sources
     }
 
     retrieved_paths = [
@@ -169,7 +176,7 @@ def score_question(question, results, latency_ms):
         "question": question["question"],
         "type": question["type"],
         "answerable": question["answerable"],
-        "expected_sources": question.get("expected_sources", []),
+        "expected_sources": expected_sources,
         "reference_answer": question.get("reference_answer"),
         "top1_score": top1_score,
         "first_relevant_rank": first_relevant_rank,
@@ -279,15 +286,32 @@ def main():
 
     parser.add_argument(
         "--mode",
-        choices=["vector", "hybrid", "keyword"],
+        choices=["vector", "hybrid", *sorted(retrieval.KEYWORD_MODES)],
         default="vector",
         help="Retrieval mode to evaluate.",
     )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--max-chunks-per-source", type=int)
+    parser.add_argument("--hybrid-keyword-mode", choices=sorted(retrieval.HYBRID_KEYWORD_MODES), default="legacy")
+    parser.add_argument("--vector-weight", type=float, default=1.0)
+    parser.add_argument("--keyword-weight", type=float, default=1.0)
+    parser.add_argument("--rrf-k", type=int, choices=(20, 60), default=None)
+    parser.add_argument("--schema")
+    parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument("--chunks-file", type=Path, default=ROOT / "data" / "chunks.jsonl")
+    parser.add_argument("--corrections", type=Path)
+    parser.add_argument("--run-label", default="")
+    parser.add_argument("--hybrid-label")
+    parser.add_argument("--chunk-config", type=Path)
 
     args = parser.parse_args()
+    require_clean_tree(ROOT)
     mode = args.mode
+    if args.top_k < 1:
+        raise ValueError("top_k must be positive")
+    if args.run_label and not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", args.run_label):
+        raise ValueError("run_label may contain only letters, digits, underscore, and hyphen")
+    K = args.top_k
     if args.max_chunks_per_source is not None:
         if args.max_chunks_per_source < 0:
             raise ValueError("max_chunks_per_source cannot be negative")
@@ -303,21 +327,43 @@ def main():
             f"Expected the frozen 45-question set; found {len(questions)}."
         )
 
-    corpus_path = ROOT / "data" / "chunks.jsonl"
+    corpus_path = args.chunks_file
     with corpus_path.open("r", encoding="utf-8") as corpus_stream:
         chunk_count = sum(1 for line in corpus_stream if line.strip())
     corpus_sha256 = hashlib.sha256(corpus_path.read_bytes()).hexdigest()
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    client = None if mode == "keyword" else EmbeddingClient()
+    client = None if mode in retrieval.KEYWORD_MODES else EmbeddingClient()
     scored = []
 
     cap = retrieval.MAX_CHUNKS_PER_SOURCE
     checkpoint_path = RESULTS_DIR / f".{mode}_cap{cap}.progress.json"
+    chunk_config = (
+        json.loads(args.chunk_config.read_text(encoding="utf-8"))
+        if args.chunk_config else None
+    )
+    checkpoint_meta = {
+        "mode": mode,
+        "cap": cap,
+        "git_commit": git_commit(),
+        "question_sha256": hashlib.sha256(QUESTIONS_FILE.read_bytes()).hexdigest(),
+        "corpus_sha256": corpus_sha256,
+        "top_k": K,
+        "run_label": args.run_label,
+        "embedding_model": getattr(client, "model_name", "none"),
+        "hybrid_keyword_mode": args.hybrid_keyword_mode,
+        "vector_weight": args.vector_weight,
+        "keyword_weight": args.keyword_weight,
+        "rrf_k": args.rrf_k,
+        "schema": args.schema,
+        "top_k": K,
+        "corrections_sha256": hashlib.sha256(args.corrections.read_bytes()).hexdigest() if args.corrections else None,
+        "chunk_config": chunk_config,
+    }
     if checkpoint_path.exists():
         checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-        if checkpoint.get("mode") == mode and checkpoint.get("cap") == cap:
+        if all(checkpoint.get(key) == value for key, value in checkpoint_meta.items()):
             scored = checkpoint.get("questions", [])
             if [row["id"] for row in scored] != [
                 row["id"] for row in questions[:len(scored)]
@@ -337,6 +383,11 @@ def main():
                         K,
                         client,
                         mode=mode,
+                        hybrid_keyword_mode=args.hybrid_keyword_mode,
+                        vector_weight=args.vector_weight,
+                        keyword_weight=args.keyword_weight,
+                        rrf_k=args.rrf_k,
+                        schema_name=args.schema,
                     )
                     last_error = None
                     break
@@ -350,7 +401,7 @@ def main():
             if last_error is not None:
                 checkpoint_path.write_text(
                     json.dumps(
-                        {"mode": mode, "cap": cap, "questions": scored},
+                        {**checkpoint_meta, "questions": scored},
                         indent=2,
                     ),
                     encoding="utf-8",
@@ -362,9 +413,17 @@ def main():
             scored.append(
                 score_question(question, results, latency_ms)
             )
+            # Corrected source labels are evaluated from the same retrieval rows.
+            if args.corrections:
+                correction_doc = json.loads(args.corrections.read_text(encoding="utf-8"))
+                correction = correction_doc.get("corrections", {}).get(question["id"])
+                scored[-1]["corrected"] = score_question(
+                    question, results, latency_ms,
+                    correction.get("expected_sources") if correction else None,
+                )
             checkpoint_path.write_text(
                 json.dumps(
-                    {"mode": mode, "cap": cap, "questions": scored},
+                    {**checkpoint_meta, "questions": scored},
                     indent=2,
                 ),
                 encoding="utf-8",
@@ -452,17 +511,27 @@ def main():
             "config": {
                 "mode": mode,
                 "top_k": K,
+                "hybrid_keyword_mode": args.hybrid_keyword_mode if mode == "hybrid" else None,
+                "vector_weight": args.vector_weight if mode == "hybrid" else None,
+                "keyword_weight": args.keyword_weight if mode == "hybrid" else None,
+                "rrf_k": (args.rrf_k or retrieval.RRF_K) if mode == "hybrid" else None,
+                "schema": args.schema,
+                "run_label": args.run_label or None,
+                "chunk_config": chunk_config,
                 "llm_provider": llm_provider,
                 "llm_model": llm_model,
                 "max_chunks_per_source": cap or None,
                 "candidate_multiplier": retrieval.CANDIDATE_MULTIPLIER,
-                "rrf_k": retrieval.RRF_K if mode == "hybrid" else None,
             },
             "retrieval": {
                 "vector": "PostgreSQL pgvector cosine similarity",
-                "hybrid": "Vector + PostgreSQL English full-text search using RRF",
+                "hybrid": "Vector + PostgreSQL full-text search using weighted RRF",
                 "keyword": "PostgreSQL websearch_to_tsquery(simple) + ts_rank",
-            }[mode],
+                "keyword_or": "PostgreSQL to_tsquery(simple) OR terms + ts_rank_cd",
+                "keyword_identifier": "Identifier-focused to_tsquery(simple) + ts_rank_cd",
+                "keyword_combined": "Weighted OR and identifier to_tsquery(simple) + ts_rank_cd",
+            }.get(mode, mode),
+            "corrections_file": str(args.corrections) if args.corrections else None,
             "chunk_settings": (
                 "Existing indexed chunks; see data/chunks.jsonl "
                 "and manifest for chunking provenance."
@@ -528,6 +597,15 @@ def main():
         "questions": scored,
     }
 
+    if args.corrections:
+        corrected_items = [
+            item.get("corrected", item)
+            for item in scored
+            if item["answerable"]
+        ]
+        report["corrected_summary"] = aggregate_metrics(corrected_items)
+        report["metadata"]["corrections_sha256"] = checkpoint_meta["corrections_sha256"]
+
     # Surface answerable misses for manual review without guessing causes.
     misses = [
         item for item in answerable
@@ -568,12 +646,21 @@ def main():
     elif mode == "hybrid":
         filename_version = "hybrid_v0.0.1"
         report_title = "Hybrid Retrieval Evaluation - v0.0.1"
-    else:
+    elif mode == "keyword":
         filename_version = "keyword_v0.1.0"
         report_title = "Keyword Retrieval Evaluation - simple FTS"
+    else:
+        filename_version = f"{mode}_v0.1.0"
+        report_title = f"{mode} Retrieval Evaluation"
+    if mode == "hybrid" and args.hybrid_label:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", args.hybrid_label):
+            raise ValueError("hybrid_label may contain only letters, digits, underscore, and hyphen")
+        filename_version = f"hybrid_{args.hybrid_label}"
+        report_title = f"Hybrid Retrieval Evaluation ({args.hybrid_label})"
 
-    json_path = RESULTS_DIR / f"{filename_version}_cap{cap}.json"
-    md_path = RESULTS_DIR / f"{filename_version}_cap{cap}.md"
+    label_suffix = f"_{args.run_label}" if args.run_label else ""
+    json_path = RESULTS_DIR / f"{filename_version}_cap{cap}{label_suffix}.json"
+    md_path = RESULTS_DIR / f"{filename_version}_cap{cap}{label_suffix}.md"
 
     json_path.write_text(
         json.dumps(report, indent=2, ensure_ascii=False),

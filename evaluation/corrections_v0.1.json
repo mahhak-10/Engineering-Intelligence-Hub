@@ -1,0 +1,24 @@
+{
+  "version": "v0.1",
+  "based_on": "evaluation/reviews/data_quality_review.md",
+  "description": "Separate audited path-label corrections; evaluation/questions.json remains frozen.",
+  "corrections": {
+    "q007": {
+      "expected_sources": [
+        "knowledge_base/axios_corpus/code/index.js"
+      ],
+      "reason": "The frozen features.md label only lists timeouts. The code default comment directly documents milliseconds, abort behavior, and the zero/no-timeout default."
+    },
+    "q010": {
+      "expected_sources": [
+        "knowledge_base/requests_corpus/docs/quickstart.rst",
+        "knowledge_base/requests_corpus/docs/advanced.rst",
+        "knowledge_base/axios_corpus/README.md"
+      ],
+      "reason": "The frozen Axios features.md label is too broad. README.md contains the detailed timeout units, abort behavior, and default."
+    }
+  },
+  "unresolved": {
+    "q026": "No correction applied: the audit records a local issue-content/provenance mismatch, not a verified gold-path correction."
+  }
+}

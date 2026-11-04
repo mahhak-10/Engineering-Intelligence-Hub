@@ -1,0 +1,20 @@
+{
+  "version": "v0.1",
+  "chunker_base": {
+    "chunk_size": 500,
+    "overlap": 50,
+    "header_prefix": true
+  },
+  "retrieval_base": {
+    "top_k": 5,
+    "per_source_cap": 2
+  },
+  "one_factor_values": {
+    "chunk_size": [300, 500, 800],
+    "overlap": [0, 50, 100],
+    "header_prefix": [true, false],
+    "top_k": [3, 5, 8],
+    "per_source_cap": [null, 1, 2]
+  },
+  "note": "The base values are experiment anchors from the requested grid, not a selected production configuration. Select the retrieval mode after P1.1 measurements."
+}

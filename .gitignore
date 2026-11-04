@@ -10,6 +10,7 @@ __pycache__/
 venv/
 .venv310/
 data/embedding_cache.db
+data/ablations/
 
 # Node
 node_modules/

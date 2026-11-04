@@ -1,7 +1,6 @@
 import re
 import json
 import time
-import re
 
 from backend.db import get_connection
 
@@ -9,6 +8,8 @@ RRF_K = 60
 CANDIDATE_MULTIPLIER = 10
 MAX_CHUNKS_PER_SOURCE = 2
 KEYWORD_TEXT_SEARCH_CONFIG = "simple"
+KEYWORD_MODES = {"keyword", "keyword_or", "keyword_identifier", "keyword_combined"}
+HYBRID_KEYWORD_MODES = {"legacy", "or", "identifier", "combined"}
 
 CHUNK_ID_PATTERN = re.compile(r"^[a-f0-9]{64}$")
 
@@ -140,6 +141,35 @@ KEYWORD_SEARCH_SQL = """
     LIMIT %s
 """
 
+KEYWORD_TSQUERY_SQL = """
+    WITH query AS (SELECT to_tsquery('simple', %s) AS tsq)
+    SELECT c.chunk_id, c.source_path, c.doc_type, c.repo, c.heading_path,
+           c.symbol, c.start_line, c.end_line, c.text,
+           ts_rank_cd(c.fts_simple, query.tsq) AS similarity,
+           ts_rank_cd(c.fts_simple, query.tsq) AS keyword_score
+    FROM public.chunks AS c CROSS JOIN query
+    WHERE c.fts_simple @@ query.tsq{filters}
+    ORDER BY keyword_score DESC, c.chunk_id
+    LIMIT %s
+"""
+
+KEYWORD_COMBINED_SQL = """
+    WITH query AS (
+        SELECT to_tsquery('simple', %s) AS broad_q,
+               to_tsquery('simple', %s) AS identifier_q
+    )
+    SELECT c.chunk_id, c.source_path, c.doc_type, c.repo, c.heading_path,
+           c.symbol, c.start_line, c.end_line, c.text,
+           (ts_rank_cd(c.fts_simple, query.broad_q) +
+            2.0 * ts_rank_cd(c.fts_simple, query.identifier_q)) AS similarity,
+           (ts_rank_cd(c.fts_simple, query.broad_q) +
+            2.0 * ts_rank_cd(c.fts_simple, query.identifier_q)) AS keyword_score
+    FROM public.chunks AS c CROSS JOIN query
+    WHERE c.fts_simple @@ (query.broad_q || query.identifier_q){filters}
+    ORDER BY keyword_score DESC, c.chunk_id
+    LIMIT %s
+"""
+
 
 FILTER_COLUMNS = {
     "repo": "repo",
@@ -171,8 +201,6 @@ def build_filter_sql(filters, alias="c"):
 
 
 def build_keyword_query(query):
-    import re
-
     words = re.findall(r"[a-zA-Z0-9_]+", query.lower())
 
     synonyms = {
@@ -204,6 +232,112 @@ def build_keyword_query(query):
                     keywords.append(candidate)
 
     return " | ".join(keywords)
+
+
+IDENTIFIER_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "does",
+    "for", "from", "how", "in", "is", "it", "of", "on", "or", "the",
+    "to", "was", "what", "when", "where", "which", "why", "with",
+}
+OR_STOP_WORDS = IDENTIFIER_STOP_WORDS | {
+    "about", "after", "again", "all", "also", "any", "because", "before",
+    "between", "could", "did", "each", "get", "has", "have", "here", "into",
+    "just", "more", "most", "not", "only", "other", "out", "over", "same",
+    "should", "some", "such", "than", "then", "there", "these", "they",
+    "this", "those", "through", "under", "up", "very", "will", "would",
+}
+IDENTIFIER_PATTERN = re.compile(
+    r"(?:[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)"
+    r"|(?:[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)"
+    r"|(?:[a-z0-9]+(?:_[a-z0-9]+)+)"
+    r"|(?:[A-Za-z]+[0-9]+[A-Za-z0-9_-]*)"
+    r"|(?:[1-5][0-9]{2}|[1-5]xx)"
+    r"|(?:[A-Z]{2,}[a-z][A-Za-z0-9]*)"
+    r"|(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+)"
+    r"|(?:[a-z]+[A-Z][A-Za-z0-9]*)"
+    r"|(?:[A-Z][a-z][a-z0-9]*)"
+    r"|(?:[A-Z]{3,}[A-Z0-9]*)"
+)
+
+
+def build_or_tsquery(query):
+    """Build a safe, stopword-filtered OR tsquery from natural language."""
+    base = build_keyword_query(query).split(" | ")
+    terms = []
+    for term in base:
+        normalized = term.lower()
+        if normalized and normalized not in OR_STOP_WORDS and normalized not in terms:
+            terms.append(normalized)
+    return " | ".join(terms)
+
+
+def extract_identifier_terms(query):
+    """Extract source-code identifiers, dotted names, quoted text and codes."""
+    found = []
+    quoted = re.findall(r"(?:\"([^\"]+)\"|'([^']+)'|`([^`]+)`)", query)
+    candidates = [next(value for value in groups if value) for groups in quoted]
+    candidates.extend(IDENTIFIER_PATTERN.findall(query))
+    for candidate in candidates:
+        parts = re.findall(r"[A-Za-z0-9_$]+", candidate)
+        exact_candidate = [candidate] if candidate else []
+        for term in [*exact_candidate, *parts]:
+            normalized = term.lower().strip("_$.")
+            if (len(normalized) > 1 and normalized not in IDENTIFIER_STOP_WORDS
+                    and normalized not in found):
+                found.append(normalized)
+    return found
+
+
+def terms_to_tsquery(terms):
+    # All terms come from a restricted alphanumeric/underscore token grammar.
+    return " | ".join(re.sub(r"[^a-zA-Z0-9_$]", "", term) for term in terms if term)
+
+
+def build_identifier_tsquery(query):
+    expanded = []
+    for term in extract_identifier_terms(query):
+        expanded.extend(term.split(".") if "." in term else [term])
+    return terms_to_tsquery(expanded)
+
+
+def keyword_query_for_mode(query, mode):
+    if mode in {"keyword_or", "or"}:
+        return build_or_tsquery(query)
+    if mode in {"keyword_identifier", "identifier"}:
+        return build_identifier_tsquery(query)
+    if mode in {"keyword_combined", "combined"}:
+        return build_or_tsquery(query), build_identifier_tsquery(query)
+    if mode in {"keyword", "legacy"}:
+        return build_keyword_query(query).replace(" | ", " OR ")
+    raise ValueError(f"Unknown keyword mode: {mode}")
+
+
+def count_keyword_matches(query, mode="keyword", schema_name=None):
+    """Count rows matching a keyword query for benchmark diagnostics."""
+    conn = get_connection()
+    cur = None
+    try:
+        cur = conn.cursor()
+        schema_name = validate_schema_name(schema_name)
+        table = f"{schema_name}.chunks" if schema_name else "public.chunks"
+        if mode == "keyword":
+            sql = f"SELECT count(*) FROM {table} c WHERE c.fts_simple @@ websearch_to_tsquery('simple', %s)"
+            params = (keyword_query_for_mode(query, mode),)
+        elif mode == "keyword_combined":
+            broad, identifiers = keyword_query_for_mode(query, mode)
+            sql = f"""SELECT count(*) FROM {table} c
+                     WHERE c.fts_simple @@ (to_tsquery('simple', %s) || to_tsquery('simple', %s))"""
+            params = (broad, identifiers)
+        else:
+            tsquery = keyword_query_for_mode(query, mode)
+            sql = f"SELECT count(*) FROM {table} c WHERE c.fts_simple @@ to_tsquery('simple', %s)"
+            params = (tsquery,)
+        cur.execute(sql, params)
+        return int(cur.fetchone()[0])
+    finally:
+        if cur is not None:
+            cur.close()
+        conn.close()
 
 
 def diversify_sources(results, match_count):
@@ -240,7 +374,17 @@ def diversify_sources(results, match_count):
     return selected
 
 
-def search_chunks(query, match_count, embedding_client, mode="vector", filters=None):
+def validate_schema_name(schema_name):
+    if schema_name is None:
+        return None
+    if not isinstance(schema_name, str) or not re.fullmatch(r"abl_[a-f0-9]{8}", schema_name):
+        raise ValueError("schema_name must be a generated abl_<8 hex> name")
+    return schema_name
+
+
+def search_chunks(query, match_count, embedding_client, mode="vector", filters=None,
+                  hybrid_keyword_mode="legacy", vector_weight=1.0,
+                  keyword_weight=1.0, rrf_k=None, schema_name=None):
     if (
         not isinstance(match_count, int)
         or isinstance(match_count, bool)
@@ -248,24 +392,39 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
     ):
         raise ValueError("match_count must be a positive integer")
 
-    if mode not in {"vector", "hybrid", "keyword"}:
-        raise ValueError("mode must be 'vector', 'hybrid', or 'keyword'")
+    valid_modes = {"vector", "hybrid", *KEYWORD_MODES}
+    if mode not in valid_modes:
+        raise ValueError(f"mode must be one of {sorted(valid_modes)}")
+    if hybrid_keyword_mode not in HYBRID_KEYWORD_MODES:
+        raise ValueError(f"hybrid_keyword_mode must be one of {sorted(HYBRID_KEYWORD_MODES)}")
+    if vector_weight <= 0 or keyword_weight <= 0:
+        raise ValueError("RRF weights must be positive")
+    schema_name = validate_schema_name(schema_name)
+    chunks_table = f"{schema_name}.chunks" if schema_name else "public.chunks"
 
     candidate_count = match_count * CANDIDATE_MULTIPLIER
     filter_sql, filter_params = build_filter_sql(filters)
 
     # Keyword-only retrieval does not load or invoke the embedding model.
-    if mode == "keyword":
+    if mode in KEYWORD_MODES:
         conn = None
         cur = None
         try:
             conn = get_connection()
             cur = conn.cursor()
-            keyword_query = build_keyword_query(query).replace(" | ", " OR ")
-            cur.execute(
-                KEYWORD_SEARCH_SQL.replace("{filters}", filter_sql),
-                (keyword_query, *filter_params, candidate_count),
-            )
+            keyword_query = keyword_query_for_mode(query, mode)
+            keyword_filter_sql = filter_sql
+            if mode == "keyword":
+                sql = KEYWORD_SEARCH_SQL
+                params = (keyword_query, *filter_params, candidate_count)
+            elif mode == "keyword_combined":
+                sql = KEYWORD_COMBINED_SQL
+                params = (*keyword_query, *filter_params, candidate_count)
+            else:
+                sql = KEYWORD_TSQUERY_SQL
+                params = (keyword_query, *filter_params, candidate_count)
+            sql = sql.replace("public.chunks", chunks_table)
+            cur.execute(sql.replace("{filters}", keyword_filter_sql), params)
             columns = [description[0] for description in cur.description]
             results = [dict(zip(columns, row)) for row in cur.fetchall()]
             for item in results:
@@ -297,14 +456,33 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
 
         if mode == "vector":
             cur.execute(
-                VECTOR_SEARCH_SQL.replace("{filters}", filter_sql),
+                VECTOR_SEARCH_SQL.replace("public.chunks", chunks_table).replace("{filters}", filter_sql),
                 (embedding_param, *filter_params, embedding_param, candidate_count),
             )
         else:
-            keyword_query = build_keyword_query(query)
+            if hybrid_keyword_mode == "legacy":
+                keyword_query = build_keyword_query(query)
+                text_sql = HYBRID_SEARCH_SQL
+            else:
+                keyword_query = keyword_query_for_mode(query, hybrid_keyword_mode)
+                if hybrid_keyword_mode == "combined":
+                    broad, identifiers = keyword_query
+                    keyword_query = " | ".join(
+                        part for part in (f"({broad})" if broad else "",
+                                          f"({identifiers})" if identifiers else "")
+                        if part
+                    )
+                text_sql = (HYBRID_SEARCH_SQL
+                            .replace("to_tsquery('english', %s)", "to_tsquery('simple', %s)")
+                            .replace("fts @@", "fts_simple @@"))
+
+            sql = text_sql
+            sql = sql.replace("public.chunks", chunks_table)
+            sql = sql.replace("1.0 AS weight", "%s AS weight", 1)
+            sql = sql.replace("1.0 AS weight", "%s AS weight", 1)
 
             cur.execute(
-                HYBRID_SEARCH_SQL.replace("{vector_filters}", filter_sql)
+                sql.replace("{vector_filters}", filter_sql)
                 .replace("{text_filters}", filter_sql),
                 (
                     embedding_param,
@@ -316,7 +494,9 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
                     *filter_params,
                     keyword_query,
                     candidate_count,
-                    RRF_K,
+                    vector_weight,
+                    keyword_weight,
+                    RRF_K if rrf_k is None else rrf_k,
                     embedding_param,
                     candidate_count,
                 ),

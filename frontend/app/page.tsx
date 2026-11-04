@@ -129,7 +129,9 @@ export default function Home() {
           <label className="flex items-center gap-2 text-xs text-zinc-500">
             Retrieval
             <select value={mode} onChange={(event) => setMode(event.target.value as RetrievalMode)} className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
-              <option value="vector">Vector</option><option value="hybrid">Hybrid</option><option value="keyword">Keyword</option>
+              <option value="vector">Vector</option><option value="hybrid">Hybrid</option>
+              <option value="keyword">Keyword (legacy)</option><option value="keyword_or">Keyword OR</option>
+              <option value="keyword_identifier">Identifiers</option><option value="keyword_combined">Keyword combined</option>
             </select>
           </label>
           <button type="submit" disabled={loading || !question.trim()} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">

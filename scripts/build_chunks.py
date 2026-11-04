@@ -1,13 +1,14 @@
 import hashlib
 import json
 import statistics
+import argparse
 from pathlib import Path
 
 from backend.ingest.docs import chunk_document
 from backend.ingest.python_code import chunk_python
 from backend.ingest.javascript import chunk_javascript
 from backend.ingest.issues import chunk_issue
-from backend.ingest.token_utils import count_tokens
+from backend.ingest.token_utils import count_tokens, truncate_tokens, window_text_with_lines
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,7 +60,9 @@ def make_hash(source_path, offset, content):
     ).hexdigest()
 
 
-def make_header(repo, source_path, heading_path=None, symbol=None):
+def make_header(repo, source_path, heading_path=None, symbol=None, enabled=True):
+    if not enabled:
+        return ""
     parts = [
         repo,
         source_path,
@@ -73,7 +76,7 @@ def make_header(repo, source_path, heading_path=None, symbol=None):
     return " > ".join(parts)
 
 
-def main():
+def main(chunk_size=None, overlap=None, header_prefix=True, output_path=OUTPUT_PATH):
 
     if not MANIFEST_PATH.exists():
         raise FileNotFoundError(
@@ -88,7 +91,7 @@ def main():
 
     print(f"Manifest documents: {len(documents)}")
 
-    OUTPUT_PATH.parent.mkdir(
+    output_path.parent.mkdir(
         parents=True,
         exist_ok=True
     )
@@ -107,7 +110,7 @@ def main():
 
     chunks_by_document = {}
 
-    with OUTPUT_PATH.open(
+    with output_path.open(
         "w",
         encoding="utf-8"
     ) as output_file:
@@ -132,11 +135,17 @@ def main():
                 empty_documents.append(source_path)
                 continue
 
-            pieces = route_chunker(
-                source_path,
-                doc_type,
-                text
-            )
+            if chunk_size is None:
+                pieces = route_chunker(source_path, doc_type, text)
+            else:
+                source_header = make_header(repo, source_path, enabled=header_prefix)
+                content_size = chunk_size - count_tokens(source_header)
+                if content_size <= overlap:
+                    raise ValueError("chunk size is too small for this source header and overlap")
+                pieces = [
+                    {**window, "heading_path": None, "symbol": None}
+                    for window in window_text_with_lines(text, content_size, overlap)
+                ]
 
             if not pieces:
                 print(f"[NO CHUNKS] {source_path}")
@@ -175,11 +184,18 @@ def main():
                     repo,
                     source_path,
                     heading_path,
-                    symbol
+                    symbol,
+                    enabled=header_prefix,
                 )
 
                 # Every chunk begins with repository/file/context.
-                chunk_text = f"{header}\n\n{raw_text}"
+                chunk_text = f"{header}\n\n{raw_text}" if header else raw_text
+                if chunk_size is not None and count_tokens(chunk_text) > chunk_size:
+                    chunk_text = truncate_tokens(chunk_text, chunk_size)
+                if chunk_size is not None and start_line is not None:
+                    visible_body = chunk_text[len(header):].strip() if header else chunk_text
+                    end_line = start_line + visible_body.count("\n")
+                pieces_to_write = [chunk_text]
 
                 # Use the actual starting line when available.
                 # Fall back to the deterministic chunk index.
@@ -189,53 +205,42 @@ def main():
                     else index
                 )
 
-                content_hash = make_hash(
-                    source_path,
-                    offset,
-                    chunk_text
-                )
-
-                # Chunk ID is the content-addressed hash.
-                chunk_id = content_hash
-
-                token_count = count_tokens(
-                    chunk_text
-                )
-
-                record = {
-                    "chunk_id": chunk_id,
-                    "content_hash": content_hash,
-                    "source_path": source_path,
-                    "doc_type": doc_type,
-                    "repo": repo,
-                    "heading_path": heading_path,
-                    "symbol": symbol,
-                    "start_line": start_line,
-                    "end_line": end_line,
-                    "text": chunk_text,
-                    "token_count": token_count,
-                }
-
-                output_file.write(
+                for window_index, window in enumerate(pieces_to_write):
+                    chunk_text = window
+                    content_hash = make_hash(source_path, offset + window_index, chunk_text)
+                    # Chunk ID is the content-addressed hash.
+                    chunk_id = content_hash
+                    token_count = count_tokens(chunk_text)
+                    record = {
+                        "chunk_id": chunk_id,
+                        "content_hash": content_hash,
+                        "source_path": source_path,
+                        "doc_type": doc_type,
+                        "repo": repo,
+                        "heading_path": heading_path,
+                        "symbol": symbol,
+                        "start_line": start_line,
+                        "end_line": end_line,
+                        "text": chunk_text,
+                        "token_count": token_count,
+                    }
+                    output_file.write(
                     json.dumps(
                         record,
                         ensure_ascii=False
                     ) + "\n"
                 )
-
-                total_chunks += 1
-                document_chunk_count += 1
-
-                chunks_by_type.setdefault(
-                    doc_type,
-                    []
-                ).append(token_count)
-
-                if token_count > 1000:
-                    oversized_chunks.append({
-                        "chunk_id": chunk_id,
-                        "tokens": token_count,
-                    })
+                    total_chunks += 1
+                    document_chunk_count += 1
+                    chunks_by_type.setdefault(
+                        doc_type,
+                        []
+                    ).append(token_count)
+                    if token_count > 1000:
+                        oversized_chunks.append({
+                            "chunk_id": chunk_id,
+                            "tokens": token_count,
+                        })
 
             chunks_by_document[source_path] = (
                 document_chunk_count
@@ -265,7 +270,7 @@ def main():
     )
 
     print(
-        f"Output             : {OUTPUT_PATH}"
+        f"Output             : {output_path}"
     )
 
     print()
@@ -283,12 +288,12 @@ def main():
 
     if not missing_from_output:
         print(
-            "✓ Every manifest document produced "
+            "OK: Every manifest document produced "
             "at least one chunk."
         )
     else:
         print(
-            f"✗ {len(missing_from_output)} "
+            f"FAIL: {len(missing_from_output)} "
             "documents produced no chunks:"
         )
 
@@ -317,10 +322,10 @@ def main():
     print("-" * 60)
 
     if not oversized_chunks:
-        print("✓ None")
+        print("OK: None")
     else:
         print(
-            f"⚠ {len(oversized_chunks)} "
+            f"WARN: {len(oversized_chunks)} "
             "chunks exceed 1000 tokens:"
         )
 
@@ -351,4 +356,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--chunk-size", type=int)
+    parser.add_argument("--overlap", type=int)
+    parser.add_argument("--no-header-prefix", action="store_true")
+    parser.add_argument("--output", type=Path, default=OUTPUT_PATH)
+    args = parser.parse_args()
+    if (args.chunk_size is None) != (args.overlap is None):
+        parser.error("--chunk-size and --overlap must be provided together")
+    main(args.chunk_size, args.overlap, not args.no_header_prefix, args.output)
