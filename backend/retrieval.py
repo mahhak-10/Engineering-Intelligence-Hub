@@ -478,8 +478,8 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
 
             sql = text_sql
             sql = sql.replace("public.chunks", chunks_table)
-            sql = sql.replace("1.0 AS weight", "%s AS weight", 1)
-            sql = sql.replace("1.0 AS weight", "%s AS weight", 1)
+            sql = sql.replace("1.0 AS weight", "%s::double precision AS weight", 1)
+            sql = sql.replace("1.0 AS weight", "%s::double precision AS weight", 1)
 
             cur.execute(
                 sql.replace("{vector_filters}", filter_sql)
