@@ -25,3 +25,6 @@ name through an explicit configuration flag. Keep `public.chunks` and the
 `v0.0.2` tag available for reproducibility. A promotion migration must contain
 the exact selected config hash and table name; do not apply a placeholder
 config before the evaluations have run.
+# Uploaded documents and conversation history
+
+Apply `migrations/20261106_001_web_mvp.sql` after the core data-model and eval-runs migrations. It adds columns and indexes. The upload library is scoped to rows with `repo='uploads'` and `source_path` under `uploads/`; document deletion is restricted to those rows. Review the target schema before applying.

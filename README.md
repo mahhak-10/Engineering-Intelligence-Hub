@@ -53,9 +53,23 @@ Documents / Code / Issues
 
 ## Run the backend and frontend locally
 
-1. Configure `DATABASE_URL` in the root `.env` and install the Python dependencies listed by the project.
-2. Start FastAPI from the repository root: `uvicorn backend.main:app --reload --port 8000`.
-3. In `frontend/`, copy `.env.example` to `.env.local` (the default API URL is `http://localhost:8000`), then run `npm install` and `npm run dev`.
-4. Open `http://localhost:3000`. Set `CORS_ORIGINS=http://localhost:3000` for the backend when using another frontend origin.
+1. Configure `DATABASE_URL` in the root `.env` and install the Python dependencies with `python -m pip install -r requirements.txt`.
+2. Apply the ordered SQL files in `database/migrations/`, including `20261106_001_web_mvp.sql` for uploads, page citations, and conversation latency.
+3. Start FastAPI from the repository root: `uvicorn backend.main:app --reload --port 8000`.
+4. In `frontend/`, copy `.env.example` to `.env.local` (the default API URL is `http://localhost:8000`), then run `npm ci` and `npm run dev`.
+5. Open `http://localhost:3000`. Set `CORS_ORIGINS=http://localhost:3000` for the backend when using another frontend origin. Use the **Document library** link to upload PDF/TXT/MD files.
 
-The chat page streams answer text and links numbered citations to full source chunks. Configure `LLM_API_KEY` (or `OPENAI_API_KEY`) and provider settings in the backend environment to enable answer generation.
+The chat page streams answer text, links numbered citations to full source chunks, and keeps a conversation history. Configure `LLM_API_KEY` (or `OPENAI_API_KEY`) and provider settings in the backend environment to enable answer generation. PDF support requires PyMuPDF, installed from `requirements.txt`.
+
+## Answer evaluation
+
+After committing the tree and configuring `JUDGE_MODEL` plus separate answer/judge input and output prices (`EVAL_ANSWER_INPUT_PRICE_PER_1K`, `EVAL_ANSWER_OUTPUT_PRICE_PER_1K`, `EVAL_JUDGE_INPUT_PRICE_PER_1K`, and `EVAL_JUDGE_OUTPUT_PRICE_PER_1K`), run `python -m evaluation.run_answer_eval`. It writes JSON and a 15-row human review CSV under ignored `evaluation/results/` and stores metrics in `eval_runs`. Costs are estimates from tokenizer counts and the configured prices. A human must fill the CSV before `python -m evaluation.score_human_review` can calculate judge-human agreement.
+
+## Known limitations
+
+- Uploads and chat history require the additive `20261106_001_web_mvp.sql` migration to be applied to the target Supabase database.
+- PDF indexing depends on PyMuPDF and supports text extraction; scanned/image-only PDFs need OCR, which is not included.
+- The upload library has no user authentication or per-user ownership. Deletion is limited to rows created under the `uploads/` namespace.
+- Rate limiting is process-local and is not a substitute for a shared production limiter.
+- The answer-evaluation run and its 15 human reviews have not been completed here. Judge-human agreement and target performance remain unknown until the provider run and human review are done.
+- Production deployment and the requested recorded demo are not included in the local MVP.
