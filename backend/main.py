@@ -7,8 +7,9 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 from typing import Literal
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.cors import CORSMiddleware
@@ -24,10 +25,13 @@ from backend.chat import (
     parse_answer,
     prepare_context,
     public_sources,
+    rewrite_followup,
 )
 from backend.embedding_client import EmbeddingClient
 from backend.middleware import RequestLimitsMiddleware
 from backend.retrieval import KEYWORD_MODES, get_source_chunk, search_chunks
+from backend import history as history_store
+from backend import library as document_library
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -66,7 +70,7 @@ app.add_middleware(
         if origin.strip()
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
@@ -98,6 +102,11 @@ class ChatRequest(BaseModel):
     ] = "vector"
     top_k: int = Field(default=5, ge=1, le=10)
     filters: SearchFilters | None = None
+    conversation_id: UUID | None = None
+
+
+class ConversationRename(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
 
 
 ABSTENTION_THRESHOLDS = {"vector": 0.779509, "hybrid": 0.750467}
@@ -154,7 +163,111 @@ def source(chunk_id: str):
         "start_line": row["start_line"],
         "end_line": row["end_line"],
         "text": row["text"],
+        "page_number": row.get("page_number"),
     }
+
+
+def _index_uploaded(document_id, source_path, payload, suffix):
+    try:
+        document_library.index_document(document_id, source_path, payload, suffix, embedding_client)
+    except Exception:
+        logger.exception("Document indexing failed for id=%s", document_id)
+
+
+@app.post("/documents/upload", status_code=202)
+async def upload_document(request: Request, background_tasks: BackgroundTasks):
+    try:
+        raw_body = bytearray()
+        async for block in request.stream():
+            raw_body.extend(block)
+            if len(raw_body) > document_library.MAX_UPLOAD_BYTES + 65536:
+                raise HTTPException(status_code=413, detail="Upload request exceeds the size limit.")
+        filename, suffix, media_type, payload = document_library.parse_multipart_upload(
+            request.headers.get("content-type", ""), bytes(raw_body)
+        )
+        if embedding_client is None:
+            raise HTTPException(status_code=503, detail="Embedding model is not ready.")
+        doc = document_library.create_document(filename, payload, media_type)
+        if not doc["duplicate"]:
+            background_tasks.add_task(_index_uploaded, doc["id"], doc["source_path"], payload, suffix)
+        return {"id": doc["id"], "status": doc["status"], "duplicate": doc["duplicate"]}
+    except document_library.UploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/documents")
+def documents():
+    try:
+        return {"documents": document_library.list_documents()}
+    except Exception as exc:
+        logger.exception("Document listing failed")
+        raise HTTPException(status_code=500, detail="Document listing failed") from exc
+
+
+@app.get("/documents/{document_id}")
+def document_status(document_id: str):
+    try:
+        import uuid
+        value = document_library.document_status(str(uuid.UUID(document_id)))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid document id") from exc
+    if value is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return value
+
+
+@app.delete("/documents/{document_id}", status_code=204)
+def delete_document(document_id: str):
+    try:
+        import uuid
+        deleted = document_library.delete_document(str(uuid.UUID(document_id)))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid document id") from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return None
+
+
+@app.get("/conversations")
+def conversations():
+    return {"conversations": history_store.list_conversations()}
+
+
+@app.get("/conversations/{conversation_id}")
+def conversation_messages(conversation_id: str):
+    import uuid
+    from backend.db import get_connection
+    try:
+        conversation_id = str(uuid.UUID(conversation_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid conversation id") from exc
+    conn = get_connection(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, role, content, citations, latency_ms, created_at FROM public.messages WHERE conversation_id=%s ORDER BY created_at, id", (conversation_id,))
+        rows = [dict(zip((d[0] for d in cur.description), r)) for r in cur.fetchall()]
+        return {"conversation_id": conversation_id, "messages": rows}
+    finally:
+        cur.close(); conn.close()
+
+
+@app.patch("/conversations/{conversation_id}")
+def rename_conversation(conversation_id: str, request: ConversationRename):
+    import uuid
+    try: conversation_id = str(uuid.UUID(conversation_id))
+    except ValueError as exc: raise HTTPException(status_code=422, detail="Invalid conversation id") from exc
+    if not history_store.rename_conversation(conversation_id, request.title):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"id": conversation_id, "title": request.title[:120]}
+
+
+@app.delete("/conversations/{conversation_id}", status_code=204)
+def remove_conversation(conversation_id: str):
+    import uuid
+    try: conversation_id = str(uuid.UUID(conversation_id))
+    except ValueError as exc: raise HTTPException(status_code=422, detail="Invalid conversation id") from exc
+    if not history_store.delete_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return None
 
 
 @app.post("/search")
@@ -205,8 +318,11 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=503, detail="Embedding model is not ready.")
     started = time.perf_counter()
     try:
+        conversation_id = history_store.ensure_conversation(request.conversation_id, request.question)
+        history = history_store.get_history(conversation_id)
+        effective_question = rewrite_followup(get_llm_client(), request.question, history) if history else request.question
         retrieved = search_chunks(
-            request.question,
+            effective_question,
             request.top_k,
             embedding_client,
             mode=request.mode,
@@ -230,16 +346,20 @@ def chat(request: ChatRequest):
             model_insufficient = None
         else:
             raw_answer = generate_answer(
-                get_llm_client(), request.question, context_rows
+                get_llm_client(), effective_question, context_rows
             )
             model_insufficient = raw_answer.insufficient_evidence
             answer = guarded_answer(raw_answer, len(context_rows))
+        latency_ms = round((time.perf_counter() - started) * 1000, 3)
+        history_store.save_exchange(conversation_id, request.question, answer.answer, answer.citations, public_sources(context_rows), int(latency_ms))
         return {
             "answer": answer.answer,
             "citations": answer.citations,
             "insufficient_evidence": answer.insufficient_evidence,
             "sources": public_sources(context_rows),
-            "latency_ms": round((time.perf_counter() - started) * 1000, 3),
+            "latency_ms": latency_ms,
+            "conversation_id": conversation_id,
+            "rewritten_query": effective_question if effective_question != request.question else None,
             "context_truncated": context_truncated,
             "abstention": {
                 "enabled": abstention_enabled,
@@ -313,8 +433,11 @@ async def chat_stream(request: ChatRequest):
             if embedding_client is None and request.mode not in KEYWORD_MODES:
                 yield _sse("error", {"detail": "Embedding model is not ready."})
                 return
+            conversation_id = history_store.ensure_conversation(request.conversation_id, request.question)
+            history = history_store.get_history(conversation_id)
+            effective_question = rewrite_followup(get_llm_client(), request.question, history) if history else request.question
             retrieved = search_chunks(
-                request.question,
+                effective_question,
                 request.top_k,
                 embedding_client,
                 mode=request.mode,
@@ -337,7 +460,7 @@ async def chat_stream(request: ChatRequest):
                 yield _sse("token", {"token": answer.answer})
             else:
                 llm_client = get_llm_client()
-                messages = build_prompt(request.question, context_rows)
+                messages = build_prompt(effective_question, context_rows)
                 raw = ""
                 emitted = ""
                 if hasattr(llm_client, "stream_complete"):
@@ -371,7 +494,7 @@ async def chat_stream(request: ChatRequest):
                         yield _sse("reset", {"answer": answer.answer})
                         yield _sse("token", {"token": answer.answer})
                 else:
-                    answer = generate_answer(llm_client, request.question, context_rows)
+                    answer = generate_answer(llm_client, effective_question, context_rows)
                     yield _sse("token", {"token": answer.answer})
                 model_insufficient = answer.insufficient_evidence
                 answer = guarded_answer(answer, len(context_rows))
@@ -390,7 +513,10 @@ async def chat_stream(request: ChatRequest):
                     "final_abstained": answer.insufficient_evidence,
                 },
                 "config": {"mode": request.mode, "top_k": request.top_k, "model": get_llm_model_name()},
+                "conversation_id": conversation_id,
+                "rewritten_query": effective_question if effective_question != request.question else None,
             }
+            history_store.save_exchange(conversation_id, request.question, answer.answer, answer.citations, public_sources(context_rows), int(final["latency_ms"]))
             yield _sse("final", final)
         except LLMNotConfigured as exc:
             yield _sse("error", {"detail": str(exc)})

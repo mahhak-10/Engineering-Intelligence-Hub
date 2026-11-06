@@ -23,9 +23,9 @@ def get_source_chunk(chunk_id):
     try:
         cur = conn.cursor()
         cur.execute(
-            """SELECT chunk_id, source_path, doc_type, repo, heading_path, symbol,
-                      start_line, end_line, text
-               FROM public.chunks WHERE chunk_id = %s""",
+            """SELECT c.chunk_id, c.source_path, c.doc_type, c.repo, c.heading_path, c.symbol,
+                      c.start_line, c.end_line, (to_jsonb(c)->>'page_number')::integer AS page_number, c.text
+               FROM public.chunks c WHERE c.chunk_id = %s""",
             (chunk_id,),
         )
         row = cur.fetchone()
@@ -47,6 +47,7 @@ VECTOR_SEARCH_SQL = """
         symbol,
         start_line,
         end_line,
+        (to_jsonb(c)->>'page_number')::integer AS page_number,
         text,
         1 - (embedding <=> %s::vector) AS similarity
     FROM public.chunks AS c
@@ -105,6 +106,7 @@ HYBRID_SEARCH_SQL = """
         c.symbol,
         c.start_line,
         c.end_line,
+        (to_jsonb(c)->>'page_number')::integer AS page_number,
         c.text,
         1 - (c.embedding <=> %s::vector) AS similarity,
         fused.hybrid_score,
@@ -131,6 +133,7 @@ KEYWORD_SEARCH_SQL = """
         c.symbol,
         c.start_line,
         c.end_line,
+        (to_jsonb(c)->>'page_number')::integer AS page_number,
         c.text,
         ts_rank(c.fts_simple, query.tsq) AS similarity,
         ts_rank(c.fts_simple, query.tsq) AS keyword_score
@@ -144,7 +147,7 @@ KEYWORD_SEARCH_SQL = """
 KEYWORD_TSQUERY_SQL = """
     WITH query AS (SELECT to_tsquery('simple', %s) AS tsq)
     SELECT c.chunk_id, c.source_path, c.doc_type, c.repo, c.heading_path,
-           c.symbol, c.start_line, c.end_line, c.text,
+           c.symbol, c.start_line, c.end_line, (to_jsonb(c)->>'page_number')::integer AS page_number, c.text,
            ts_rank_cd(c.fts_simple, query.tsq) AS similarity,
            ts_rank_cd(c.fts_simple, query.tsq) AS keyword_score
     FROM public.chunks AS c CROSS JOIN query
@@ -159,7 +162,7 @@ KEYWORD_COMBINED_SQL = """
                to_tsquery('simple', %s) AS identifier_q
     )
     SELECT c.chunk_id, c.source_path, c.doc_type, c.repo, c.heading_path,
-           c.symbol, c.start_line, c.end_line, c.text,
+           c.symbol, c.start_line, c.end_line, (to_jsonb(c)->>'page_number')::integer AS page_number, c.text,
            (ts_rank_cd(c.fts_simple, query.broad_q) +
             2.0 * ts_rank_cd(c.fts_simple, query.identifier_q)) AS similarity,
            (ts_rank_cd(c.fts_simple, query.broad_q) +

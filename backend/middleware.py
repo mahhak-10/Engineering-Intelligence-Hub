@@ -14,6 +14,7 @@ class RequestLimitsMiddleware(BaseHTTPMiddleware):
         self.limits = {
             "/search": search_per_minute or int(os.getenv("SEARCH_RATE_LIMIT_PER_MINUTE", "60")),
             "/chat": chat_per_minute or int(os.getenv("CHAT_RATE_LIMIT_PER_MINUTE", "20")),
+            "/documents/upload": int(os.getenv("UPLOAD_RATE_LIMIT_PER_MINUTE", "10")),
         }
         self.requests = defaultdict(deque)
 
@@ -45,7 +46,8 @@ class RequestLimitsMiddleware(BaseHTTPMiddleware):
 
         if content_length is not None:
             try:
-                if int(content_length) > self.max_body_bytes:
+                max_bytes = max(self.max_body_bytes, 10 * 1024 * 1024 + 65536) if path == "/documents/upload" else self.max_body_bytes
+                if int(content_length) > max_bytes:
                     return 413, "Request body too large.", {}
             except ValueError:
                 return 400, "Invalid Content-Length.", {}

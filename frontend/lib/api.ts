@@ -13,6 +13,7 @@ export type ChatRequest = {
   mode?: RetrievalMode;
   top_k?: number;
   filters?: SearchFilters;
+  conversation_id?: string;
 };
 
 export type ChatSource = {
@@ -21,12 +22,13 @@ export type ChatSource = {
   heading: string | null;
   start_line: number | null;
   end_line: number | null;
+  page_number: number | null;
   score: number;
   snippet: string;
 };
 
 export type FullSource = {
-  id: string; path: string; repo: string; type: string; heading: string | null;
+  id: string; path: string; repo: string; type: string; heading: string | null; page_number: number | null;
   symbol: string | null; start_line: number | null; end_line: number | null; text: string;
 };
 
@@ -36,6 +38,8 @@ export type ChatResponse = {
   insufficient_evidence: boolean;
   sources: ChatSource[];
   latency_ms: number;
+  conversation_id: string;
+  rewritten_query?: string | null;
   context_truncated: boolean;
   abstention?: {
     enabled: boolean;
@@ -63,6 +67,7 @@ export type SearchResponse = {
 };
 
 const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+export { API_URL };
 
 async function postJson<TRequest, TResponse>(path: string, body: TRequest): Promise<TResponse> {
   let response: Response;
@@ -145,4 +150,41 @@ export async function fetchSource(id: string): Promise<FullSource> {
   const response = await fetch(`${API_URL}/sources/${encodeURIComponent(id)}`);
   if (!response.ok) throw new Error(`Could not load source (${response.status}).`);
   return (await response.json()) as FullSource;
+}
+
+export type DocumentItem = { document_id: string; source_path: string; status: string; error_message: string | null; page_count: number | null; updated_at: string };
+export async function listDocuments(): Promise<DocumentItem[]> {
+  const response = await fetch(`${API_URL}/documents`);
+  if (!response.ok) throw new Error(`Could not load library (${response.status}).`);
+  return ((await response.json()) as { documents: DocumentItem[] }).documents;
+}
+export async function uploadDocument(file: File): Promise<{ id: string; status: string; duplicate: boolean }> {
+  const form = new FormData(); form.append("file", file);
+  const response = await fetch(`${API_URL}/documents/upload`, { method: "POST", body: form });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.detail ?? `Upload failed (${response.status}).`);
+  return payload;
+}
+export async function deleteDocument(id: string): Promise<void> {
+  const response = await fetch(`${API_URL}/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!response.ok) throw new Error(`Delete failed (${response.status}).`);
+}
+export type ConversationItem = { id: string; title: string; preview: string | null; updated_at: string };
+export async function listConversations(): Promise<ConversationItem[]> {
+  const response = await fetch(`${API_URL}/conversations`);
+  if (!response.ok) throw new Error(`Could not load chat history (${response.status}).`);
+  return ((await response.json()) as { conversations: ConversationItem[] }).conversations;
+}
+export async function fetchConversation(id: string): Promise<Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[] } }>> {
+  const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`);
+  if (!response.ok) throw new Error(`Could not load conversation (${response.status}).`);
+  return ((await response.json()) as { messages: Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[] } }> }).messages;
+}
+export async function renameConversation(id: string, title: string): Promise<void> {
+  const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
+  if (!response.ok) throw new Error(`Rename failed (${response.status}).`);
+}
+export async function deleteConversation(id: string): Promise<void> {
+  const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!response.ok) throw new Error(`Delete failed (${response.status}).`);
 }
