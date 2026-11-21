@@ -15,6 +15,9 @@ data/ablations/
 # Node
 node_modules/
 .next/
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
 dist/
 
 # IDE

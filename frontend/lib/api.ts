@@ -48,7 +48,7 @@ export type ChatResponse = {
     model_insufficient_evidence: boolean | null;
     final_abstained: boolean;
   };
-  config: { mode: RetrievalMode; top_k: number; model: string };
+  config: { mode?: RetrievalMode; top_k: number; model: string };
 };
 
 export type SearchRequest = {
@@ -175,10 +175,10 @@ export async function listConversations(): Promise<ConversationItem[]> {
   if (!response.ok) throw new Error(`Could not load chat history (${response.status}).`);
   return ((await response.json()) as { conversations: ConversationItem[] }).conversations;
 }
-export async function fetchConversation(id: string): Promise<Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[] } }>> {
+export async function fetchConversation(id: string): Promise<Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[]; retrieval_mode?: RetrievalMode; insufficient_evidence?: boolean } }>> {
   const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`);
   if (!response.ok) throw new Error(`Could not load conversation (${response.status}).`);
-  return ((await response.json()) as { messages: Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[] } }> }).messages;
+  return ((await response.json()) as { messages: Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[]; retrieval_mode?: RetrievalMode; insufficient_evidence?: boolean } }> }).messages;
 }
 export async function renameConversation(id: string, title: string): Promise<void> {
   const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
