@@ -1,12 +1,16 @@
 """Grounded chat orchestration and an OpenAI-compatible provider client."""
+import asyncio
 import json
 import os
+import time
 from typing import Protocol, AsyncIterator
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.retrieval import finite_similarity
+
+_monotonic = time.monotonic
 
 
 class LLMError(RuntimeError):
@@ -41,6 +45,9 @@ class OpenAICompatibleClient:
         ).rstrip("/")
         self.model_name = os.getenv("LLM_MODEL", "gpt-4o-mini")
         self.timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "30"))
+        self.stream_total_timeout_seconds = float(
+            os.getenv("LLM_STREAM_TOTAL_TIMEOUT_SECONDS", "120")
+        )
         self.max_retries = 1
         self.async_transport = async_transport
         if not self.api_key:
@@ -81,21 +88,51 @@ class OpenAICompatibleClient:
             "response_format": {"type": "json_object"},
             "stream": True,
         }
+        deadline = _monotonic() + self.stream_total_timeout_seconds
+
+        def remaining_time():
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                raise LLMError("LLM provider stream exceeded its total time limit")
+            return remaining
+
         yielded = False
         for attempt in range(self.max_retries + 1):
+            remaining_time()
             try:
                 async with httpx.AsyncClient(
                     timeout=self.timeout_seconds,
                     transport=self.async_transport,
                 ) as client:
-                    async with client.stream(
+                    stream_context = client.stream(
                         "POST",
                         f"{self.base_url}/chat/completions",
                         headers={"Authorization": f"Bearer {self.api_key}"},
                         json=payload,
-                    ) as response:
+                    )
+                    try:
+                        response = await asyncio.wait_for(
+                            stream_context.__aenter__(), timeout=remaining_time()
+                        )
+                    except asyncio.TimeoutError as exc:
+                        raise LLMError(
+                            "LLM provider stream exceeded its total time limit"
+                        ) from exc
+                    try:
                         response.raise_for_status()
-                        async for line in response.aiter_lines():
+                        lines = response.aiter_lines().__aiter__()
+                        while True:
+                            try:
+                                line = await asyncio.wait_for(
+                                    lines.__anext__(), timeout=remaining_time()
+                                )
+                            except StopAsyncIteration:
+                                break
+                            except asyncio.TimeoutError as exc:
+                                raise LLMError(
+                                    "LLM provider stream exceeded its total time limit"
+                                ) from exc
+                            remaining_time()
                             if not line.startswith("data:"):
                                 continue
                             data = line[5:].strip()
@@ -103,15 +140,32 @@ class OpenAICompatibleClient:
                                 return
                             try:
                                 event = json.loads(data)
-                                delta = event["choices"][0].get("delta", {}).get("content")
-                            except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+                                choices = event.get("choices") if isinstance(event, dict) else None
+                                if not isinstance(choices, list) or not choices:
+                                    raise ValueError("missing choices")
+                                choice = choices[0]
+                                if not isinstance(choice, dict):
+                                    raise ValueError("invalid choice")
+                                delta_event = choice.get("delta", {})
+                                if not isinstance(delta_event, dict):
+                                    raise ValueError("invalid delta")
+                                delta = delta_event.get("content")
+                                if delta is not None and not isinstance(delta, str):
+                                    raise ValueError("invalid content delta")
+                            except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
                                 raise LLMError("LLM stream returned an invalid event") from exc
                             if delta:
                                 yielded = True
                                 yield delta
+                    finally:
+                        await stream_context.__aexit__(None, None, None)
                 return
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                if yielded or attempt == self.max_retries:
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+            ) as exc:
+                if isinstance(exc, httpx.RemoteProtocolError) or yielded or attempt == self.max_retries:
                     raise LLMError("LLM provider stream failed") from exc
             except httpx.HTTPStatusError as exc:
                 raise LLMError("LLM provider rejected the streaming request") from exc
