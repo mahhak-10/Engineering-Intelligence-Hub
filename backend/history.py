@@ -30,12 +30,19 @@ def get_history(conversation_id):
         cur.close(); conn.close()
 
 
-def save_exchange(conversation_id, question, answer, citations, sources, latency_ms):
+def save_exchange(
+    conversation_id, question, answer, citations, sources, latency_ms,
+    retrieval_mode=None, insufficient_evidence=None,
+):
     conn = get_connection(); cur = conn.cursor()
     try:
         cur.execute("INSERT INTO public.messages (conversation_id, role, content) VALUES (%s,'user',%s)", (conversation_id, question))
         import json
         citation_data = {"indices": citations, "sources": sources}
+        if retrieval_mode is not None:
+            citation_data["retrieval_mode"] = retrieval_mode
+        if isinstance(insufficient_evidence, bool):
+            citation_data["insufficient_evidence"] = insufficient_evidence
         try:
             cur.execute("INSERT INTO public.messages (conversation_id, role, content, citations, latency_ms) VALUES (%s,'assistant',%s,%s::jsonb,%s)", (conversation_id, answer, json.dumps(citation_data), latency_ms))
         except Exception as exc:

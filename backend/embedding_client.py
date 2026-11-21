@@ -9,8 +9,10 @@ from backend.embedding_cache import EmbeddingCache
 
 
 class EmbeddingClient:
+    MODEL_IDENTIFIER = "BAAI/bge-small-en-v1.5:onnx-cls-v1"
+
     def __init__(self, model_name="BAAI/bge-small-en-v1.5"):
-        self.model_name = "BAAI/bge-small-en-v1.5:onnx-cls-v1"
+        self.model_name = self.MODEL_IDENTIFIER
 
         root = Path(__file__).resolve().parents[1]
         self.model_path = (

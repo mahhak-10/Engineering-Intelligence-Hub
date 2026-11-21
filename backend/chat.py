@@ -6,6 +6,8 @@ from typing import Protocol, AsyncIterator
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from backend.retrieval import finite_similarity
+
 
 class LLMError(RuntimeError):
     pass
@@ -230,7 +232,7 @@ def public_sources(rows: list[dict]):
             "start_line": row.get("start_line"),
             "end_line": row.get("end_line"),
             "page_number": row.get("page_number"),
-            "score": float(row.get("similarity") or 0.0),
+            "score": finite_similarity(row.get("similarity")) or 0.0,
             "snippet": str(row.get("text") or "")[:600],
         }
         for row in rows

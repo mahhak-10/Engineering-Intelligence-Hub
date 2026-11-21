@@ -78,6 +78,9 @@ def test_context_cap_never_truncates_a_source_mid_chunk():
 
 
 def test_chat_route_returns_only_mapped_citations(monkeypatch):
+    monkeypatch.setenv("EIH_TEST_STUB_LLM", "0")
+    monkeypatch.setenv("LLM_BASE_URL", "https://provider.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
     retrieved = [{
         "chunk_id": "chunk-1",
         "source_path": "src/example.py",
@@ -97,16 +100,89 @@ def test_chat_route_returns_only_mapped_citations(monkeypatch):
     monkeypatch.setattr(main, "get_llm_client", lambda: fake_llm)
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: None)
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
 
-    result = main.chat(main.ChatRequest(question="What is returned?"))
+    result = main.chat(main.ChatRequest(question="What is returned?", mode="keyword_or"))
 
     assert result["citations"] == [1]
     assert result["insufficient_evidence"] is True
     assert result["sources"][0]["id"] == "chunk-1"
-    assert result["config"]["model"] == "gpt-4o-mini"
+    assert result["config"]["model"] == "fixture-model"
+    assert result["config"]["provider"] == "provider.example.test"
     assert result["abstention"]["threshold_rejected"] is False
     assert result["abstention"]["model_insufficient_evidence"] is False
+    assert saved[0][-2:] == ("keyword_or", True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("model_abstains", [False, True])
+async def test_stream_chat_persists_requested_retrieval_mode_and_final_evidence_flag(monkeypatch, model_abstains):
+    monkeypatch.setenv("EIH_TEST_STUB_LLM", "0")
+    monkeypatch.setenv("LLM_BASE_URL", "https://provider.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
+    monkeypatch.setattr(main, "embedding_client", object())
+    monkeypatch.setattr(main, "search_chunks", lambda *args, **kwargs: [])
+    monkeypatch.setattr(main, "get_llm_client", lambda: StaticLLMClient(json.dumps({
+        "answer": "An answer.", "citations": [], "insufficient_evidence": model_abstains,
+    })))
+    monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+
+    response = await main.chat_stream(main.ChatRequest(question="Question?", mode="keyword_identifier"))
+    events = [chunk async for chunk in response.body_iterator]
+
+    assert any('"mode": "keyword_identifier"' in event for event in events)
+    assert any(f'"insufficient_evidence": {str(model_abstains).lower()}' in event for event in events)
+    assert saved[0][-2:] == ("keyword_identifier", model_abstains)
+
+
+@pytest.mark.anyio
+async def test_normal_and_streaming_chat_return_consistent_final_answer_fields(monkeypatch):
+    monkeypatch.setenv("EIH_TEST_STUB_LLM", "0")
+    monkeypatch.setenv("LLM_BASE_URL", "https://provider.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
+    monkeypatch.setenv("CHAT_ABSTENTION_ENABLED", "false")
+    retrieved = [{
+        "chunk_id": "chunk-1", "source_path": "src/a.py", "doc_type": "code",
+        "repo": "repo", "heading_path": "A", "start_line": 1, "end_line": 2,
+        "similarity": 0.9, "text": "A supported fact.",
+    }]
+    monkeypatch.setattr(main, "embedding_client", object())
+    searched_modes = []
+    monkeypatch.setattr(main, "search_chunks", lambda *args, **kwargs: (searched_modes.append(kwargs.get("mode")) or retrieved))
+    monkeypatch.setattr(main, "get_llm_client", lambda: StaticLLMClient(json.dumps({
+        "answer": "A supported claim [1].", "citations": [1], "insufficient_evidence": False,
+    })))
+    monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+
+    request = main.ChatRequest(question="Question?", mode="keyword_or")
+    normal = main.chat(request)
+    stream = await main.chat_stream(request)
+    frames = [part async for part in stream.body_iterator]
+    frames = [part.decode() if isinstance(part, bytes) else part for part in frames]
+    final_payload = next(
+        json.loads(line.removeprefix("data: "))
+        for frame in frames if frame.startswith("event: final")
+        for line in frame.splitlines() if line.startswith("data: ")
+    )
+    tokens = [
+        json.loads(line.removeprefix("data: "))["token"]
+        for frame in frames if frame.startswith("event: token")
+        for line in frame.splitlines() if line.startswith("data: ")
+    ]
+
+    assert "".join(tokens) == normal["answer"]
+    for field in ("citations", "insufficient_evidence", "sources"):
+        assert final_payload[field] == normal[field]
+    assert final_payload["config"]["mode"] == normal["config"]["mode"] == "keyword_or"
+    assert searched_modes == ["keyword_or", "keyword_or"]
+    assert [call[-2:] for call in saved] == [("keyword_or", False), ("keyword_or", False)]
 
 
 def test_chat_threshold_abstention_is_opt_in(monkeypatch):
@@ -121,7 +197,8 @@ def test_chat_threshold_abstention_is_opt_in(monkeypatch):
     monkeypatch.setattr(main, "get_llm_client", MustNotCallLLM())
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: None)
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
     monkeypatch.setenv("CHAT_ABSTENTION_ENABLED", "true")
 
     result = main.chat(main.ChatRequest(question="What is unsupported?"))
@@ -130,6 +207,109 @@ def test_chat_threshold_abstention_is_opt_in(monkeypatch):
     assert result["abstention"]["threshold_rejected"] is True
     assert result["abstention"]["model_insufficient_evidence"] is None
     assert result["citations"] == []
+    assert saved[0][-1] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("invalid_score", [None, float("nan"), float("inf"), float("-inf"), "not-a-score"])
+@pytest.mark.parametrize("streaming", [False, True], ids=["normal", "streaming"])
+async def test_invalid_top_similarity_abstains_consistently(invalid_score, streaming, monkeypatch):
+    monkeypatch.setenv("CHAT_ABSTENTION_ENABLED", "true")
+    monkeypatch.setenv("EIH_TEST_STUB_LLM", "0")
+    monkeypatch.setenv("LLM_BASE_URL", "https://provider.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
+    rows = [{"chunk_id": "c1", "source_path": "x.py", "text": "fact", "similarity": invalid_score}]
+
+    class MustNotCallLLM:
+        def __call__(self):
+            raise AssertionError("invalid top score must take the threshold rejection path")
+
+    monkeypatch.setattr(main, "embedding_client", object())
+    monkeypatch.setattr(main, "search_chunks", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(main, "get_llm_client", MustNotCallLLM())
+    monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+
+    request = main.ChatRequest(question="Question?", mode="vector")
+    if streaming:
+        response = await main.chat_stream(request)
+        frames = [part async for part in response.body_iterator]
+        frames = [part.decode() if isinstance(part, bytes) else part for part in frames]
+        final = next(
+            json.loads(line.removeprefix("data: "))
+            for frame in frames if frame.startswith("event: final")
+            for line in frame.splitlines() if line.startswith("data: ")
+        )
+    else:
+        final = main.chat(request)
+
+    assert final["insufficient_evidence"] is True
+    assert final["abstention"]["threshold_rejected"] is True
+    assert final["abstention"]["top_score"] is None
+    assert final["sources"][0]["score"] == 0.0
+    assert saved[0][-1] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("score,expected_rejected", [(0.9, False), (0.1, True)])
+@pytest.mark.parametrize("streaming", [False, True], ids=["normal", "streaming"])
+async def test_finite_similarity_keeps_existing_threshold_behavior(score, expected_rejected, streaming, monkeypatch):
+    monkeypatch.setenv("CHAT_ABSTENTION_ENABLED", "true")
+    monkeypatch.setenv("EIH_TEST_STUB_LLM", "0")
+    monkeypatch.setenv("LLM_BASE_URL", "https://provider.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
+    rows = [{"chunk_id": "c1", "source_path": "x.py", "text": "fact", "similarity": score}]
+    monkeypatch.setattr(main, "embedding_client", object())
+    monkeypatch.setattr(main, "search_chunks", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(main, "get_llm_client", lambda: StaticLLMClient(json.dumps({
+        "answer": "Supported [1].", "citations": [1], "insufficient_evidence": False,
+    })))
+    monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+
+    request = main.ChatRequest(question="Question?", mode="vector")
+    if streaming:
+        response = await main.chat_stream(request)
+        frames = [part async for part in response.body_iterator]
+        frames = [part.decode() if isinstance(part, bytes) else part for part in frames]
+        result = next(
+            json.loads(line.removeprefix("data: "))
+            for frame in frames if frame.startswith("event: final")
+            for line in frame.splitlines() if line.startswith("data: ")
+        )
+    else:
+        result = main.chat(request)
+
+    assert result["abstention"]["top_score"] == score
+    assert result["abstention"]["threshold_rejected"] is expected_rejected
+    assert result["insufficient_evidence"] is expected_rejected
+    assert result["sources"][0]["score"] == score
+    assert saved[0][-1] is expected_rejected
+
+
+def test_normal_chat_persists_false_when_answer_has_sufficient_evidence(monkeypatch):
+    monkeypatch.setenv("EIH_TEST_STUB_LLM", "0")
+    monkeypatch.setenv("LLM_BASE_URL", "https://provider.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
+    rows = [{"chunk_id": "c1", "source_path": "x.py", "text": "fact", "similarity": 0.9}]
+    monkeypatch.setattr(main, "embedding_client", object())
+    monkeypatch.setattr(main, "search_chunks", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(main, "get_llm_client", lambda: StaticLLMClient(json.dumps({
+        "answer": "Supported [1].", "citations": [1], "insufficient_evidence": False,
+    })))
+    monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+
+    result = main.chat(main.ChatRequest(question="Question?", mode="keyword_or"))
+
+    assert result["insufficient_evidence"] is False
+    assert saved[0][-1] is False
 
 
 def test_partial_json_answer_decodes_provider_deltas():

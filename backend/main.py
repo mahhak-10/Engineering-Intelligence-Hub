@@ -7,6 +7,7 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 from typing import Literal
+from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
@@ -29,7 +30,7 @@ from backend.chat import (
 )
 from backend.embedding_client import EmbeddingClient
 from backend.middleware import RequestLimitsMiddleware
-from backend.retrieval import KEYWORD_MODES, get_source_chunk, search_chunks
+from backend.retrieval import KEYWORD_MODES, finite_similarity, get_source_chunk, search_chunks
 from backend import history as history_store
 from backend import library as document_library
 
@@ -330,7 +331,7 @@ def chat(request: ChatRequest):
         )
         context_rows, context_truncated = prepare_context(retrieved)
         threshold = ABSTENTION_THRESHOLDS.get(request.mode)
-        top_score = float(retrieved[0]["similarity"]) if retrieved else None
+        top_score = finite_similarity(retrieved[0].get("similarity")) if retrieved else None
         abstention_enabled = chat_abstention_enabled()
         threshold_rejected = bool(
             abstention_enabled
@@ -351,7 +352,11 @@ def chat(request: ChatRequest):
             model_insufficient = raw_answer.insufficient_evidence
             answer = guarded_answer(raw_answer, len(context_rows))
         latency_ms = round((time.perf_counter() - started) * 1000, 3)
-        history_store.save_exchange(conversation_id, request.question, answer.answer, answer.citations, public_sources(context_rows), int(latency_ms))
+        history_store.save_exchange(
+            conversation_id, request.question, answer.answer, answer.citations,
+            public_sources(context_rows), int(latency_ms), request.mode,
+            answer.insufficient_evidence,
+        )
         return {
             "answer": answer.answer,
             "citations": answer.citations,
@@ -373,6 +378,7 @@ def chat(request: ChatRequest):
                 "mode": request.mode,
                 "top_k": request.top_k,
                 "filters": request.filters.model_dump(exclude_none=True) if request.filters else {},
+                "provider": get_llm_provider_name(),
                 "model": get_llm_model_name(),
             },
         }
@@ -445,7 +451,7 @@ async def chat_stream(request: ChatRequest):
             )
             context_rows, context_truncated = prepare_context(retrieved)
             threshold = ABSTENTION_THRESHOLDS.get(request.mode)
-            top_score = float(retrieved[0]["similarity"]) if retrieved else None
+            top_score = finite_similarity(retrieved[0].get("similarity")) if retrieved else None
             abstention_enabled = chat_abstention_enabled()
             threshold_rejected = bool(
                 abstention_enabled and threshold is not None
@@ -512,11 +518,16 @@ async def chat_stream(request: ChatRequest):
                     "model_insufficient_evidence": model_insufficient,
                     "final_abstained": answer.insufficient_evidence,
                 },
-                "config": {"mode": request.mode, "top_k": request.top_k, "model": get_llm_model_name()},
+                "config": {"mode": request.mode, "top_k": request.top_k,
+                           "provider": get_llm_provider_name(), "model": get_llm_model_name()},
                 "conversation_id": conversation_id,
                 "rewritten_query": effective_question if effective_question != request.question else None,
             }
-            history_store.save_exchange(conversation_id, request.question, answer.answer, answer.citations, public_sources(context_rows), int(final["latency_ms"]))
+            history_store.save_exchange(
+                conversation_id, request.question, answer.answer, answer.citations,
+                public_sources(context_rows), int(final["latency_ms"]), request.mode,
+                answer.insufficient_evidence,
+            )
             yield _sse("final", final)
         except LLMNotConfigured as exc:
             yield _sse("error", {"detail": str(exc)})
@@ -538,3 +549,10 @@ def get_llm_model_name():
     if os.getenv("EIH_TEST_STUB_LLM", "0") == "1":
         return "test-stub"
     return os.getenv("LLM_MODEL", "gpt-4o-mini")
+
+
+def get_llm_provider_name():
+    if os.getenv("EIH_TEST_STUB_LLM", "0") == "1":
+        return "test-stub"
+    base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+    return urlparse(base_url).hostname or "unknown"

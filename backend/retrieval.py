@@ -1,3 +1,4 @@
+import math
 import re
 import json
 import time
@@ -12,6 +13,17 @@ KEYWORD_MODES = {"keyword", "keyword_or", "keyword_identifier", "keyword_combine
 HYBRID_KEYWORD_MODES = {"legacy", "or", "identifier", "combined"}
 
 CHUNK_ID_PATTERN = re.compile(r"^[a-f0-9]{64}$")
+
+
+def finite_similarity(value):
+    """Return a usable finite score, or None when retrieval supplied no valid score."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        score = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return score if math.isfinite(score) else None
 
 
 def get_source_chunk(chunk_id):
@@ -431,8 +443,8 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
             columns = [description[0] for description in cur.description]
             results = [dict(zip(columns, row)) for row in cur.fetchall()]
             for item in results:
-                item["similarity"] = float(item["similarity"])
-                item["keyword_score"] = float(item["keyword_score"])
+                item["similarity"] = finite_similarity(item.get("similarity"))
+                item["keyword_score"] = finite_similarity(item.get("keyword_score"))
             return diversify_sources(results, match_count)
         finally:
             if cur is not None:
@@ -516,11 +528,10 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
         results = [dict(zip(columns, row)) for row in rows]
 
         for item in results:
-            if item.get("similarity") is not None:
-                item["similarity"] = float(item["similarity"])
+            item["similarity"] = finite_similarity(item.get("similarity"))
 
-            if item.get("hybrid_score") is not None:
-                item["hybrid_score"] = float(item["hybrid_score"])
+            if "hybrid_score" in item:
+                item["hybrid_score"] = finite_similarity(item.get("hybrid_score"))
 
             for rank_key in ("vector_rank", "text_rank"):
                 if item.get(rank_key) is not None:
