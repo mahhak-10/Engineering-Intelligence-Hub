@@ -50,6 +50,7 @@ Documents / Code / Issues
           |
           v
  Answer + Citations
+```
 
 ## Run the backend and frontend locally
 
@@ -61,9 +62,15 @@ Documents / Code / Issues
 
 The chat page streams answer text, links numbered citations to full source chunks, and keeps a conversation history. Configure `LLM_API_KEY` (or `OPENAI_API_KEY`) and provider settings in the backend environment to enable answer generation. PDF support requires PyMuPDF, installed from `requirements.txt`.
 
+## Tests
+
+Run the offline backend unit suite with `.\scripts\test.ps1` (or `.\.venv310\Scripts\python.exe -m pytest`). Pytest is scoped to `tests/`; the database/API smoke check is separate and requires a running local backend: `.\scripts\test.ps1 -Live`.
+
 ## Answer evaluation
 
-After committing the tree and configuring `JUDGE_MODEL` plus separate answer/judge input and output prices (`EVAL_ANSWER_INPUT_PRICE_PER_1K`, `EVAL_ANSWER_OUTPUT_PRICE_PER_1K`, `EVAL_JUDGE_INPUT_PRICE_PER_1K`, and `EVAL_JUDGE_OUTPUT_PRICE_PER_1K`), run `python -m evaluation.run_answer_eval`. It writes JSON and a 15-row human review CSV under ignored `evaluation/results/` and stores metrics in `eval_runs`. Costs are estimates from tokenizer counts and the configured prices. A human must fill the CSV before `python -m evaluation.score_human_review` can calculate judge-human agreement.
+After committing the tree and configuring `JUDGE_MODEL` plus separate answer/judge input and output prices (`EVAL_ANSWER_INPUT_PRICE_PER_1K`, `EVAL_ANSWER_OUTPUT_PRICE_PER_1K`, `EVAL_JUDGE_INPUT_PRICE_PER_1K`, and `EVAL_JUDGE_OUTPUT_PRICE_PER_1K`), run `python -m evaluation.run_answer_eval`. It writes JSON and a 15-row human review CSV under ignored `evaluation/results/` and stores metrics in `eval_runs`. Costs are estimates from tokenizer counts and configured prices. A human must fill all four rating fields (`pass`/`fail`) before `python -m evaluation.score_human_review` can calculate judge-human agreement.
+
+See [the Phase 1 evaluation pipeline guide](evaluation/PHASE1_PIPELINE.md) for retrieval/ablation scope, checkpoint resume rules, database writes, safe reruns, cleanup and validation limits.
 
 ## Known limitations
 

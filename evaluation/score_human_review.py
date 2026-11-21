@@ -19,7 +19,12 @@ def main():
     with args.csv.open(newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.DictReader(handle))
     if not rows: raise SystemExit("No review rows found")
-    fields = [("judge_correctness", "human_correctness"), ("judge_citation_support", "human_citation_support")]
+    fields = [
+        ("judge_correctness", "human_correctness"),
+        ("judge_groundedness", "human_groundedness"),
+        ("judge_citation_correctness", "human_citation_quality"),
+        ("judge_abstention_appropriate", "human_abstention_quality"),
+    ]
     report = {"row_count": len(rows), "agreement": {}}
     for judge_col, human_col in fields:
         if any(not row.get(human_col, "").strip() for row in rows):

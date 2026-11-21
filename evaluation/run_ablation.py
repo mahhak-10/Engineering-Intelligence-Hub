@@ -2,23 +2,197 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from datetime import datetime, timezone
 
 from backend.db import get_connection
-from backend.retrieval import validate_schema_name
 from backend.ingest.token_utils import count_tokens
 from scripts import build_chunks, reindex
 from evaluation.provenance import require_clean_tree
+from evaluation.run_eval import expected_report_filename
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_PATH = ROOT / "evaluation" / "ablation_plan.json"
 RUNS_PATH = ROOT / "evaluation" / "summaries" / "ablation_runs.jsonl"
 RESULTS_ROOT = ROOT / "evaluation" / "results" / "ablations"
+QUESTIONS_PATH = ROOT / "evaluation" / "questions.json"
+
+
+def validate_ablation_schema(schema):
+    if not re.fullmatch(r"abl_[a-f0-9]{8}", str(schema)):
+        raise ValueError("Schema must be an exact ablation schema name: abl_<8 lowercase hex chars>.")
+    return schema
+
+
+def schema_exists(schema, connection_factory=get_connection):
+    conn = connection_factory()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = %s)", (schema,))
+        return bool(cur.fetchone()[0])
+    finally:
+        cur.close()
+        conn.close()
+
+
+def content_identity(chunks):
+    lines = [f"{chunk['chunk_id']}\0{chunk['content_hash']}" for chunk in sorted(chunks, key=lambda item: item['chunk_id'])]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def ablation_schema_name(variant_identity, corpus_sha256):
+    digest = hashlib.sha256(f"{variant_identity}:{corpus_sha256}".encode("utf-8")).hexdigest()[:8]
+    return validate_ablation_schema(f"abl_{digest}")
+
+
+def schema_matches_variant(schema, chunks, config_sha256, corpus_sha256,
+                           connection_factory=get_connection):
+    validate_ablation_schema(schema)
+    expected_count = len(chunks)
+    expected_content = content_identity(chunks)
+    conn = connection_factory()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=%s AND table_name='ablation_metadata')", (schema,))
+        if not cur.fetchone()[0]:
+            return False, "schema has no stored ablation metadata"
+        cur.execute(f"SELECT count(*) FROM {schema}.chunks")
+        actual_count = int(cur.fetchone()[0])
+        cur.execute(f"SELECT chunk_id, content_hash FROM {schema}.chunks ORDER BY chunk_id")
+        actual_content = hashlib.sha256("\n".join(
+            f"{chunk_id}\0{content_hash}" for chunk_id, content_hash in cur.fetchall()
+        ).encode("utf-8")).hexdigest()
+        cur.execute(f"SELECT config_sha256, corpus_sha256, chunk_count, content_sha256 FROM {schema}.ablation_metadata")
+        metadata = cur.fetchone()
+        expected = (config_sha256, corpus_sha256, expected_count, expected_content)
+        if actual_count != expected_count:
+            return False, f"chunk count differs (expected {expected_count}, found {actual_count})"
+        if actual_content != expected_content:
+            return False, "stored chunk identifiers/content hashes differ from expected variant"
+        if metadata != expected:
+            return False, "stored schema configuration/corpus identity does not match"
+        return True, "matching"
+    finally:
+        cur.close()
+        conn.close()
+
+
+def expected_report_name(mode, cap, label):
+    return expected_report_filename(mode, cap, label, label if mode == "hybrid" else None)
+
+
+def validate_report(report, *, mode, config, schema, label, commit, questions,
+                    expected_corpus_sha256=None, expected_corrections_sha256=None,
+                    expected_embedding_model=None):
+    if not isinstance(report, dict) or not isinstance(report.get("metadata"), dict):
+        raise ValueError("Evaluation report is missing metadata")
+    metadata = report["metadata"]
+    evaluation_config = metadata.get("config")
+    report_questions = report.get("questions")
+    if (not isinstance(report_questions, list) or metadata.get("question_count") != len(questions)
+            or len(report_questions) != len(questions)):
+        raise ValueError("Evaluation report is incomplete: expected all 45 questions")
+    summary_doc = report.get("summary")
+    answerable_summary = summary_doc.get("answerable", {}) if isinstance(summary_doc, dict) else {}
+    if (metadata.get("answerable_count") != 33 or metadata.get("unanswerable_count") != 12
+            or not isinstance(answerable_summary, dict) or answerable_summary.get("count") != 33):
+        raise ValueError("Evaluation report answerable/unanswerable counts do not match the frozen 33/12 set")
+    if (any(not isinstance(item, dict) for item in report_questions)
+            or [item.get("id") for item in report_questions] != [item.get("id") for item in questions]):
+        raise ValueError("Evaluation report question IDs/order do not match the frozen question set")
+    for index, (item, frozen) in enumerate(zip(report_questions, questions)):
+        if (not isinstance(item.get("answerable"), bool)
+                or item.get("answerable") is not frozen.get("answerable")):
+            raise ValueError(f"Evaluation report answerability mismatch at question index {index}")
+        if item.get("expected_sources") != frozen.get("expected_sources", []):
+            raise ValueError(f"Evaluation report expected_sources mismatch at question index {index}")
+    expected = {
+        "git_commit": commit,
+        "retrieval_mode": mode,
+    }
+    mismatches = [key for key, value in expected.items() if metadata.get(key) != value]
+    expected_provenance = {
+        "corpus_sha256": expected_corpus_sha256,
+        "corrections_sha256": expected_corrections_sha256,
+        "embedding_model": expected_embedding_model,
+    }
+    mismatches.extend(
+        f"metadata.{key}" for key, value in expected_provenance.items()
+        if value is not None and metadata.get(key) != value
+    )
+    config_expected = {
+        "mode": mode, "schema": schema, "run_label": label,
+        "top_k": config.get("top_k"),
+        "max_chunks_per_source": config.get("per_source_cap"),
+    }
+    if mode == "hybrid":
+        config_expected["hybrid_keyword_mode"] = config.get("hybrid_keyword_mode")
+    if not isinstance(evaluation_config, dict):
+        mismatches.append("config")
+    else:
+        mismatches.extend(f"config.{key}" for key, value in config_expected.items()
+                          if evaluation_config.get(key) != value)
+        saved_variant = evaluation_config.get("chunk_config") or {}
+        for key in ("config_sha256", "embedding_model", "corrections_sha256",
+                    "git_commit", "question_sha256", "corpus_sha256"):
+            if config.get(key) is not None and saved_variant.get(key) != config.get(key):
+                mismatches.append(f"config.chunk_config.{key}")
+    for key in ("corrections_sha256", "corpus_sha256", "embedding_model"):
+        if config.get(key) is not None and metadata.get(key) != config.get(key):
+            mismatches.append(f"metadata.{key}")
+    if mismatches:
+        raise ValueError("Evaluation report provenance/config mismatch: " + ", ".join(mismatches))
+    summary = answerable_summary
+    metric_keys = ("hit_at_1", "hit_at_5", "mrr")
+    if not all(key in summary for key in metric_keys):
+        raise ValueError("Evaluation report is missing expected answerable metrics")
+    if any(not isinstance(summary[key], (int, float)) or isinstance(summary[key], bool)
+           or not math.isfinite(summary[key])
+           or summary[key] < 0 or summary[key] > 1 for key in metric_keys):
+        raise ValueError("Evaluation report contains invalid answerable metrics")
+    if (not isinstance(metadata.get("chunk_count"), int) or metadata["chunk_count"] < 1
+            or not metadata.get("embedding_model") or not metadata.get("created_at_utc")):
+        raise ValueError("Evaluation report is missing corpus/model provenance")
+    return report
+
+
+def validate_then_store(report, config, *, mode, schema, label, commit, questions):
+    validated = validate_report(report, mode=mode, config=config, schema=schema,
+                                label=label, commit=commit, questions=questions)
+    store_eval_run(validated, config)
+    return validated
+
+
+def find_reusable_report(schema, mode, config, label, commit, question_sha, corpus_sha,
+                         embedding_model, corrections_sha256):
+    cap = config["per_source_cap"] or 0
+    filename = expected_report_name(mode, cap, label)
+    for path in sorted(RESULTS_ROOT.glob(f"*/{label}/{filename}")):
+        if path.name.endswith(".progress.json"):
+            continue
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report = validate_report(report, mode=mode, config=config, schema=schema,
+                                     label=label, commit=commit,
+                                     questions=json.loads(QUESTIONS_PATH.read_text(encoding="utf-8")))
+            metadata = report["metadata"]
+            saved_config = metadata["config"].get("chunk_config") or {}
+            if (metadata.get("corpus_sha256") == corpus_sha
+                    and metadata.get("embedding_model") == embedding_model
+                    and metadata.get("corrections_sha256") == corrections_sha256
+                    and saved_config.get("question_sha256") == question_sha
+                    and saved_config.get("corpus_sha256") == corpus_sha
+                    and saved_config.get("config_sha256") == config["config_sha256"]):
+                return path, report
+        except (OSError, UnicodeError, json.JSONDecodeError, KeyError, ValueError, TypeError, AttributeError):
+            continue
+    return None, None
 
 
 def make_specs(best_mode, keyword_mode):
@@ -48,7 +222,13 @@ def make_specs(best_mode, keyword_mode):
     return specs
 
 
-def create_variant_schema(schema, chunks_file, embedding_client):
+def create_variant_schema(schema, chunks_file, embedding_client, config_sha256, corpus_sha256):
+    validate_ablation_schema(schema)
+    if schema_exists(schema):
+        raise RuntimeError(
+            f"Ablation schema {schema} already exists. It was left untouched. "
+            "Use a new variant configuration/label for a new run, or inspect the existing result before taking explicit cleanup action."
+        )
     chunks = reindex.load_chunks(chunks_file)
     reindex.validate_chunks(chunks)
     rows, reused, generated = reindex.prepare_embeddings(chunks, embedding_client)
@@ -65,6 +245,14 @@ def create_variant_schema(schema, chunks_file, embedding_client):
                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::vector)""",
             rows,
         )
+        cur.execute(f"""CREATE TABLE {schema}.ablation_metadata (
+            config_sha256 text NOT NULL, corpus_sha256 text NOT NULL,
+            chunk_count integer NOT NULL, content_sha256 text NOT NULL
+        )""")
+        cur.execute(f"""INSERT INTO {schema}.ablation_metadata
+            (config_sha256, corpus_sha256, chunk_count, content_sha256)
+            VALUES (%s,%s,%s,%s)""",
+            (config_sha256, corpus_sha256, len(chunks), content_identity(chunks)))
         conn.commit()
         index_build_seconds = time.perf_counter() - started
         return index_build_seconds, reused, generated, chunks
@@ -77,6 +265,7 @@ def create_variant_schema(schema, chunks_file, embedding_client):
 
 
 def store_eval_run(report, config):
+    """Append a validated run to shared public.eval_runs; existing rows are preserved."""
     metadata = report["metadata"]
     conn = get_connection()
     cur = conn.cursor()
@@ -99,22 +288,108 @@ def store_eval_run(report, config):
         conn.close()
 
 
-def run_one(label, mode, config, keyword_mode, client):
-    config_hash = hashlib.sha256(
+def drop_ablation_schema(schema, connection_factory=get_connection):
+    """Explicitly remove one schema only after its exact abl_<hash> name is supplied."""
+    validate_ablation_schema(schema)
+    if not schema_exists(schema, connection_factory):
+        raise ValueError(f"Ablation schema {schema} does not exist; nothing was removed.")
+    conn = connection_factory()
+    cur = conn.cursor()
+    try:
+        cur.execute(f"DROP SCHEMA {schema} CASCADE")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def write_invocation_state(path, state):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    temp.replace(path)
+
+
+def append_completed_run(row, runs_path=RUNS_PATH):
+    runs_path.parent.mkdir(parents=True, exist_ok=True)
+    with runs_path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row) + "\n")
+        stream.flush()
+
+
+def run_one(label, mode, config, keyword_mode, client, commit, created_schemas, run_id):
+    question_digest = hashlib.sha256(QUESTIONS_PATH.read_bytes()).hexdigest()
+    variant_hash = hashlib.sha256(
         json.dumps({"label": label, "mode": mode, "keyword_mode": keyword_mode,
-                    "config": config}, sort_keys=True).encode()
+                    "config": config, "embedding_model": client.model_name,
+                    "git_commit": commit, "question_sha256": question_digest},
+                   sort_keys=True).encode()
     ).hexdigest()[:8]
-    schema = validate_schema_name(f"abl_{config_hash}")
-    chunks_file = ROOT / "data" / "ablations" / f"{label}_{config_hash}.jsonl"
+    chunks_file = ROOT / "data" / "ablations" / f"{label}_{variant_hash}.jsonl"
     chunks_file.parent.mkdir(parents=True, exist_ok=True)
     build_chunks.main(config["chunk_size"], config["overlap"], config["header_prefix"], chunks_file)
-    index_seconds, reused, generated, chunks = create_variant_schema(schema, chunks_file, client)
+    corpus_sha = hashlib.sha256(chunks_file.read_bytes()).hexdigest()
+    schema = ablation_schema_name(variant_hash, corpus_sha)
+    schema_hash = schema.removeprefix("abl_")
+    question_sha = question_digest
+    corrections_path = ROOT / "evaluation" / "corrections_v0.1.json"
+    corrections_sha = hashlib.sha256(corrections_path.read_bytes()).hexdigest()
+    config_fingerprint = hashlib.sha256(json.dumps(
+        {"variant_hash": variant_hash, "schema_hash": schema_hash, "question_sha256": question_sha,
+         "corpus_sha256": corpus_sha, "corrections_sha256": corrections_sha,
+         "embedding_model": client.model_name, "git_commit": commit},
+        sort_keys=True).encode()).hexdigest()
+    if schema_exists(schema):
+        config.update({"schema": schema, "mode": mode,
+                       "hybrid_keyword_mode": keyword_mode if mode == "hybrid" else None,
+                       "config_sha256": config_fingerprint, "embedding_model": client.model_name,
+                       "corrections_sha256": corrections_sha})
+        matches, identity_reason = schema_matches_variant(schema, reindex.load_chunks(chunks_file),
+                                                         config_fingerprint, corpus_sha)
+        if not matches:
+            raise RuntimeError(f"Existing schema {schema} cannot be reused: {identity_reason}. It was left untouched.")
+        report_path, report = find_reusable_report(schema, mode, config, label, commit,
+                                                   question_sha, corpus_sha, client.model_name,
+                                                   corrections_sha)
+        if report is None:
+            raise RuntimeError(
+                f"Ablation schema {schema} already exists but no completed report matched its exact configuration and provenance. "
+                "It was left untouched; inspect it and either recover the matching result or explicitly clean up this exact schema."
+            )
+        chunks = reindex.load_chunks(chunks_file)
+        tokens = [count_tokens(row["text"]) for row in chunks]
+        saved_variant = report["metadata"]["config"].get("chunk_config") or {}
+        return {
+            "label": label, "schema": schema, "config": {**config, "reused_existing_result": True},
+            "hit_at_1": report["summary"]["answerable"]["hit_at_1"],
+            "hit_at_5": report["summary"]["answerable"]["hit_at_5"],
+            "mrr": report["summary"]["answerable"]["mrr"],
+            "chunk_count": len(chunks), "avg_tokens": round(sum(tokens) / len(tokens), 2),
+            "max_tokens": max(tokens), "index_time_seconds": saved_variant.get("index_build_seconds"),
+            "result_file": str(report_path), "question_sha256": question_sha,
+            "corpus_sha256": corpus_sha, "config_sha256": config_fingerprint,
+            "git_commit": commit, "embedding_model": report["metadata"].get("embedding_model"),
+            "created_at_utc": report["metadata"].get("created_at_utc"),
+            "run_id": report["metadata"].get("config", {}).get("chunk_config", {}).get("run_id"),
+            "reused_existing_result": True,
+        }
+    index_seconds, reused, generated, chunks = create_variant_schema(
+        schema, chunks_file, client, config_fingerprint, corpus_sha
+    )
+    created_schemas.append(schema)
     config.update({"schema": schema, "mode": mode, "hybrid_keyword_mode": keyword_mode if mode == "hybrid" else None,
                    "embedding_cache_reused": reused, "embedding_generated": generated,
-                   "index_build_seconds": index_seconds})
+                   "index_build_seconds": index_seconds, "git_commit": commit,
+                   "question_sha256": question_sha, "corpus_sha256": corpus_sha,
+                   "config_sha256": config_fingerprint, "run_id": run_id,
+                   "created_at_utc": datetime.now(timezone.utc).isoformat(),
+                   "embedding_model": client.model_name, "corrections_sha256": corrections_sha})
     chunk_config = chunks_file.with_suffix(".config.json")
     chunk_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    output_dir = RESULTS_ROOT / label
+    output_dir = RESULTS_ROOT / run_id / label
     command = [
         sys.executable, "-m", "evaluation.run_eval",
         "--mode", mode,
@@ -129,11 +404,14 @@ def run_one(label, mode, config, keyword_mode, client):
     ]
     if mode == "hybrid":
         command.extend(["--hybrid-keyword-mode", keyword_mode, "--hybrid-label", label])
-    subprocess.run(command, cwd=ROOT, check=True)
-    candidates = [path for path in output_dir.glob("*.json") if path.name != "summary.json"]
-    report_path = max(candidates, key=lambda path: path.stat().st_mtime)
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    store_eval_run(report, config)
+    subprocess.run(command, cwd=ROOT, check=True, timeout=1800)
+    cap = config["per_source_cap"] or 0
+    report_path = output_dir / expected_report_name(mode, cap, label)
+    if not report_path.is_file() or report_path.name.endswith(".progress.json"):
+        raise RuntimeError(f"Expected completed evaluation report was not produced: {report_path}")
+    report = validate_then_store(json.loads(report_path.read_text(encoding="utf-8")), config,
+                                 mode=mode, schema=schema, label=label, commit=commit,
+                                 questions=json.loads(QUESTIONS_PATH.read_text(encoding="utf-8")))
     tokens = [count_tokens(row["text"]) for row in chunks]
     row = {
         "label": label, "schema": schema, "config": config,
@@ -142,32 +420,56 @@ def run_one(label, mode, config, keyword_mode, client):
         "mrr": report["summary"]["answerable"]["mrr"],
         "chunk_count": len(chunks), "avg_tokens": round(sum(tokens) / len(tokens), 2),
         "max_tokens": max(tokens), "index_time_seconds": round(index_seconds, 3),
-        "result_file": str(report_path),
+        "result_file": str(report_path), "question_sha256": question_sha,
+        "corpus_sha256": corpus_sha, "config_sha256": config_fingerprint,
+        "git_commit": commit, "embedding_model": client.model_name,
+        "created_at_utc": config["created_at_utc"], "run_id": run_id,
     }
     return row
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--best-mode", choices=["vector", "hybrid", "keyword_or", "keyword_identifier", "keyword_combined"], default="vector")
-    parser.add_argument("--best-keyword-mode", choices=["keyword_or", "keyword_identifier", "keyword_combined"], default="keyword_combined")
-    parser.add_argument("--hybrid-keyword-mode", choices=["or", "identifier", "combined"], default="combined")
+    parser.add_argument("--best-mode", choices=["vector", "hybrid", "keyword", "keyword_or", "keyword_identifier", "keyword_combined"], default="vector")
+    parser.add_argument("--best-keyword-mode", choices=["keyword", "keyword_or", "keyword_identifier", "keyword_combined"], default="keyword_combined")
+    parser.add_argument("--hybrid-keyword-mode", choices=["legacy", "or", "identifier", "combined"], default="combined")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--cleanup-schema")
+    parser.add_argument("--confirm-cleanup", action="store_true")
+    parser.add_argument("--validate-report", type=Path)
+    parser.add_argument("--validate-mode", choices=["vector", "hybrid", "keyword", "keyword_or", "keyword_identifier", "keyword_combined"])
+    parser.add_argument("--validate-label")
+    parser.add_argument("--validate-commit")
+    parser.add_argument("--validate-source-cap", type=int)
+    parser.add_argument("--validate-corpus-sha256")
+    parser.add_argument("--validate-corrections-sha256")
+    parser.add_argument("--validate-embedding-model")
     args = parser.parse_args()
+    if args.validate_report:
+        if not all((args.validate_mode, args.validate_label, args.validate_commit)) or args.validate_source_cap is None:
+            parser.error("--validate-report requires --validate-mode, --validate-label, --validate-commit, and --validate-source-cap")
+        config = {"top_k": 10, "per_source_cap": args.validate_source_cap}
+        if args.validate_mode == "hybrid":
+            config["hybrid_keyword_mode"] = args.hybrid_keyword_mode
+        report = json.loads(args.validate_report.read_text(encoding="utf-8"))
+        validate_report(report, mode=args.validate_mode, config=config, schema=None,
+                        label=args.validate_label, commit=args.validate_commit,
+                        questions=json.loads(QUESTIONS_PATH.read_text(encoding="utf-8")),
+                        expected_corpus_sha256=args.validate_corpus_sha256,
+                        expected_corrections_sha256=args.validate_corrections_sha256,
+                        expected_embedding_model=args.validate_embedding_model)
+        print(f"Validated report: {args.validate_report}")
+        return
     if args.cleanup_schema:
-        schema = validate_schema_name(args.cleanup_schema)
-        conn = get_connection()
-        cur = conn.cursor()
-        try:
-            cur.execute(f"DROP SCHEMA {schema} CASCADE")
-            conn.commit()
-        finally:
-            cur.close()
-            conn.close()
+        if not args.confirm_cleanup:
+            parser.error("--cleanup-schema requires --confirm-cleanup")
+        schema = validate_ablation_schema(args.cleanup_schema)
+        drop_ablation_schema(schema)
         print(f"Removed isolated schema {schema}")
         return
+    if args.confirm_cleanup:
+        parser.error("--confirm-cleanup requires --cleanup-schema abl_<8 lowercase hex characters>")
 
     if args.run:
         require_clean_tree(ROOT)
@@ -182,17 +484,36 @@ def main():
         return
 
     from backend.embedding_client import EmbeddingClient
-    client = EmbeddingClient()
+    run_commit = require_clean_tree(ROOT)
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
+    invocation_path = RESULTS_ROOT / run_id / "invocation.json"
+    state = {"run_id": run_id, "git_commit": run_commit, "created_at_utc": datetime.now(timezone.utc).isoformat(),
+             "completed": [], "created_schemas": [], "status": "running", "failure": None}
+    write_invocation_state(invocation_path, state)
+    print(f"Invocation record: {invocation_path}", flush=True)
+    client = None
+    embedding_model = None
     rows = []
     try:
+        client = EmbeddingClient()
+        embedding_model = client.model_name
         for label, mode, config in specs:
-            rows.append(run_one(label, mode, config.copy(), args.hybrid_keyword_mode, client))
+            row = run_one(label, mode, config.copy(), args.hybrid_keyword_mode,
+                          client, run_commit, state["created_schemas"], run_id)
+            rows.append(row)
+            append_completed_run(row)
+            state["completed"].append({"label": label, "schema": row["schema"], "result_file": row["result_file"]})
+            write_invocation_state(invocation_path, state)
+    except Exception as exc:
+        state["status"] = "failed"
+        state["failure"] = {"type": type(exc).__name__, "message": str(exc)}
+        write_invocation_state(invocation_path, state)
+        raise
     finally:
-        client.cache.close()
-    RUNS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with RUNS_PATH.open("a", encoding="utf-8") as stream:
-        for row in rows:
-            stream.write(json.dumps(row) + "\n")
+        if client is not None:
+            client.cache.close()
+    state["status"] = "complete"
+    write_invocation_state(invocation_path, state)
     print("label | Hit@1 | Hit@5 | MRR | chunks | avg/max tokens | index seconds")
     for row in rows:
         print(f"{row['label']} | {row['hit_at_1']} | {row['hit_at_5']} | {row['mrr']} | "
@@ -227,7 +548,11 @@ def main():
             )
     summary_path = ROOT / "evaluation" / "summaries" / "ablation_table.json"
     summary_path.write_text(json.dumps({
+        "git_commit": run_commit,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "embedding_model": embedding_model,
+        "top_k_by_run": {row["label"]: row["config"]["top_k"] for row in rows},
+        "chunk_count_by_run": {row["label"]: row["chunk_count"] for row in rows},
         "best_mode": args.best_mode,
         "base_config": {"chunk_size": 500, "overlap": 50, "header_prefix": True,
                         "top_k": 5, "per_source_cap": 2},
@@ -236,6 +561,7 @@ def main():
         "significance_note": "Small differences under one to two answerable questions (n=33) are not reliable evidence of a meaningful gain.",
     }, indent=2) + "\n", encoding="utf-8")
     print(f"Ablation table JSON: {summary_path}")
+    print(f"Invocation record: {invocation_path}")
 
 
 if __name__ == "__main__":

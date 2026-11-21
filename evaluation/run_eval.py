@@ -39,6 +39,21 @@ def git_commit():
         return "unknown"
 
 
+def sha256_file(path):
+    """Return the SHA-256 fingerprint used in evaluation provenance."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def expected_embedding_model(mode):
+    if mode in retrieval.KEYWORD_MODES:
+        return "none (PostgreSQL simple full-text search)"
+    return EmbeddingClient.MODEL_IDENTIFIER
+
+
 def normalize_path(path):
     return str(path or "").replace("\\", "/").strip().lower()
 
@@ -89,6 +104,138 @@ def percentile(values, p):
     result += values[upper] * (position - lower)
 
     return round(result, 4)
+
+
+def checkpoint_identity(metadata):
+    """Return a stable filename suffix for every evaluation-affecting option."""
+    canonical = json.dumps(metadata, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def validate_checkpoint(checkpoint, metadata, questions):
+    if not isinstance(checkpoint, dict):
+        return False, "root must be a JSON object"
+    if any(checkpoint.get(key) != value for key, value in metadata.items()):
+        return False, "checkpoint metadata does not match this evaluation"
+    rows = checkpoint.get("questions")
+    if not isinstance(rows, list) or len(rows) > len(questions):
+        return False, "questions must be a list no longer than the current set"
+    top_k = metadata.get("top_k")
+    if top_k is not None and (
+        not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1
+    ):
+        return False, "checkpoint top_k must be a positive integer"
+    required = {"id", "question", "type", "answerable", "expected_sources",
+                "top1_score", "first_relevant_rank", "reciprocal_rank",
+                "latency_ms", "retrieved"}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or not required.issubset(row):
+            return False, f"question record {index} is missing required fields"
+        if row.get("id") != questions[index].get("id"):
+            return False, f"saved question IDs do not match current prefix at index {index}"
+        for key in ("question", "type", "answerable", "expected_sources"):
+            if row.get(key) != questions[index].get(key, [] if key == "expected_sources" else None):
+                return False, f"question record {index} has mismatched {key}"
+        if (not isinstance(row.get("answerable"), bool)
+                or not isinstance(row.get("expected_sources"), list)
+                or not isinstance(row.get("retrieved"), list)
+                or not finite_number(row.get("latency_ms"))
+                or not finite_number(row.get("reciprocal_rank"))
+                or (row.get("first_relevant_rank") is not None
+                    and (not isinstance(row.get("first_relevant_rank"), int)
+                         or isinstance(row.get("first_relevant_rank"), bool)
+                         or row["first_relevant_rank"] < 1))
+                or (row.get("top1_score") is not None
+                    and not finite_number(row.get("top1_score")))
+                or any(not isinstance(source, str) for source in row.get("expected_sources", []))
+                or any(not valid_retrieved_record(item) for item in row.get("retrieved", []))):
+            return False, f"question record {index} has invalid field types"
+        retrieved = row["retrieved"]
+        ranks = [item["rank"] for item in retrieved]
+        chunk_ids = [item["chunk_id"] for item in retrieved]
+        if top_k is not None and len(retrieved) > top_k:
+            return False, f"question record {index} exceeds top_k"
+        if ranks != list(range(1, len(retrieved) + 1)):
+            return False, f"question record {index} has invalid retrieved ranks"
+        if len(chunk_ids) != len(set(chunk_ids)):
+            return False, f"question record {index} has duplicate retrieved chunk IDs"
+        relevant_rank = row["first_relevant_rank"]
+        earliest_relevant_rank = next(
+            (item["rank"] for item in retrieved if item["relevant_source"]),
+            None,
+        )
+        if relevant_rank != earliest_relevant_rank:
+            return False, f"question record {index} has inconsistent first relevant rank"
+        if relevant_rank is None:
+            if row["reciprocal_rank"] != 0:
+                return False, f"question record {index} has reciprocal rank without a relevant result"
+        elif row["reciprocal_rank"] != 1 / relevant_rank:
+            return False, f"question record {index} has inconsistent first relevant rank"
+    return True, "valid"
+
+
+def finite_number(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def valid_retrieved_record(record):
+    if not isinstance(record, dict):
+        return False
+    required = {"rank", "chunk_id", "source_path", "similarity", "relevant_source"}
+    if not required.issubset(record):
+        return False
+    if (not isinstance(record["rank"], int) or isinstance(record["rank"], bool)
+            or record["rank"] < 1 or not isinstance(record["chunk_id"], str)
+            or not isinstance(record["source_path"], str)
+            or not finite_number(record["similarity"])
+            or not isinstance(record["relevant_source"], bool)):
+        return False
+    if "hybrid_score" in record and not finite_number(record["hybrid_score"]):
+        return False
+    for key in ("vector_rank", "text_rank", "start_line", "end_line"):
+        value = record.get(key)
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
+            return False
+    return True
+
+
+def write_checkpoint(path, metadata, questions):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    try:
+        temporary.write_text(json.dumps({**metadata, "questions": questions}, indent=2), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def load_checkpoint(path, metadata, questions, log=print):
+    if not path.exists():
+        return []
+    try:
+        checkpoint = json.loads(path.read_text(encoding="utf-8"))
+        valid, reason = validate_checkpoint(checkpoint, metadata, questions)
+        if valid:
+            log(f"Resuming valid checkpoint: {path} ({len(checkpoint['questions'])} questions)")
+            return checkpoint["questions"]
+        log(f"Ignoring invalid checkpoint {path}: {reason}; starting fresh.")
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        log(f"Ignoring unreadable checkpoint {path}: {type(exc).__name__}: {exc}; starting fresh.")
+    return []
+
+
+def expected_report_filename(mode, cap, run_label="", hybrid_label=None):
+    """Return the exact JSON filename written by the evaluator."""
+    if mode == "vector":
+        version = "vector_v0.0.4"
+    elif mode == "hybrid":
+        version = f"hybrid_{hybrid_label}" if hybrid_label else "hybrid_v0.0.1"
+    elif mode == "keyword":
+        version = "keyword_v0.1.0"
+    else:
+        version = f"{mode}_v0.1.0"
+    suffix = f"_{run_label}" if run_label else ""
+    return f"{version}_cap{cap}{suffix}.json"
 
 
 def score_question(question, results, latency_ms, expected_sources_override=None):
@@ -330,7 +477,7 @@ def main():
     corpus_path = args.chunks_file
     with corpus_path.open("r", encoding="utf-8") as corpus_stream:
         chunk_count = sum(1 for line in corpus_stream if line.strip())
-    corpus_sha256 = hashlib.sha256(corpus_path.read_bytes()).hexdigest()
+    corpus_sha256 = sha256_file(corpus_path)
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -338,7 +485,6 @@ def main():
     scored = []
 
     cap = retrieval.MAX_CHUNKS_PER_SOURCE
-    checkpoint_path = RESULTS_DIR / f".{mode}_cap{cap}.progress.json"
     chunk_config = (
         json.loads(args.chunk_config.read_text(encoding="utf-8"))
         if args.chunk_config else None
@@ -347,9 +493,8 @@ def main():
         "mode": mode,
         "cap": cap,
         "git_commit": git_commit(),
-        "question_sha256": hashlib.sha256(QUESTIONS_FILE.read_bytes()).hexdigest(),
+        "question_sha256": sha256_file(QUESTIONS_FILE),
         "corpus_sha256": corpus_sha256,
-        "top_k": K,
         "run_label": args.run_label,
         "embedding_model": getattr(client, "model_name", "none"),
         "hybrid_keyword_mode": args.hybrid_keyword_mode,
@@ -358,17 +503,14 @@ def main():
         "rrf_k": args.rrf_k,
         "schema": args.schema,
         "top_k": K,
-        "corrections_sha256": hashlib.sha256(args.corrections.read_bytes()).hexdigest() if args.corrections else None,
+        "corrections_sha256": sha256_file(args.corrections) if args.corrections else None,
         "chunk_config": chunk_config,
     }
-    if checkpoint_path.exists():
-        checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-        if all(checkpoint.get(key) == value for key, value in checkpoint_meta.items()):
-            scored = checkpoint.get("questions", [])
-            if [row["id"] for row in scored] != [
-                row["id"] for row in questions[:len(scored)]
-            ]:
-                scored = []
+    checkpoint_path = RESULTS_DIR / (
+        f".{mode}_cap{cap}_{checkpoint_identity(checkpoint_meta)}.progress.json"
+    )
+    scored = load_checkpoint(checkpoint_path, checkpoint_meta, questions,
+                             lambda message: print(message, flush=True))
 
     try:
         for index, question in enumerate(
@@ -399,13 +541,7 @@ def main():
                             flush=True,
                         )
             if last_error is not None:
-                checkpoint_path.write_text(
-                    json.dumps(
-                        {**checkpoint_meta, "questions": scored},
-                        indent=2,
-                    ),
-                    encoding="utf-8",
-                )
+                write_checkpoint(checkpoint_path, checkpoint_meta, scored)
                 raise last_error
 
             latency_ms = (time.perf_counter() - start) * 1000
@@ -421,13 +557,7 @@ def main():
                     question, results, latency_ms,
                     correction.get("expected_sources") if correction else None,
                 )
-            checkpoint_path.write_text(
-                json.dumps(
-                    {**checkpoint_meta, "questions": scored},
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+            write_checkpoint(checkpoint_path, checkpoint_meta, scored)
 
             rank = scored[-1]["first_relevant_rank"]
             status = (
@@ -482,11 +612,7 @@ def main():
         if item["top1_score"] is not None
     ]
 
-    model_name = (
-        getattr(client, "model_name", "BAAI/bge-small-en-v1.5")
-        if client is not None
-        else "none (PostgreSQL simple full-text search)"
-    )
+    model_name = expected_embedding_model(mode)
     llm_base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
     llm_provider = urlparse(llm_base_url).hostname or "unknown"
     llm_model = os.getenv("LLM_MODEL", "gpt-4o-mini")
@@ -497,6 +623,7 @@ def main():
             "git_commit": git_commit(),
             "evaluation_file": "evaluation/questions.json",
             "question_count": len(questions),
+            "question_sha256": checkpoint_meta["question_sha256"],
             "chunk_count": chunk_count,
             "answerable_count": len(answerable),
             "unanswerable_count": len(unanswerable),
@@ -508,9 +635,12 @@ def main():
             "retrieval_mode": mode,
             "max_chunks_per_source": cap or None,
             "corpus_sha256": corpus_sha256,
+            "corrections_sha256": checkpoint_meta["corrections_sha256"],
             "config": {
                 "mode": mode,
                 "top_k": K,
+                "question_sha256": checkpoint_meta["question_sha256"],
+                "corrections_sha256": checkpoint_meta["corrections_sha256"],
                 "hybrid_keyword_mode": args.hybrid_keyword_mode if mode == "hybrid" else None,
                 "vector_weight": args.vector_weight if mode == "hybrid" else None,
                 "keyword_weight": args.keyword_weight if mode == "hybrid" else None,
@@ -641,26 +771,22 @@ def main():
 
     # Store each source cap separately and leave prior reports untouched.
     if mode == "vector":
-        filename_version = "vector_v0.0.4"
         report_title = "Vector Retrieval Evaluation - v0.0.4"
     elif mode == "hybrid":
-        filename_version = "hybrid_v0.0.1"
         report_title = "Hybrid Retrieval Evaluation - v0.0.1"
     elif mode == "keyword":
-        filename_version = "keyword_v0.1.0"
         report_title = "Keyword Retrieval Evaluation - simple FTS"
     else:
-        filename_version = f"{mode}_v0.1.0"
         report_title = f"{mode} Retrieval Evaluation"
     if mode == "hybrid" and args.hybrid_label:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", args.hybrid_label):
             raise ValueError("hybrid_label may contain only letters, digits, underscore, and hyphen")
-        filename_version = f"hybrid_{args.hybrid_label}"
         report_title = f"Hybrid Retrieval Evaluation ({args.hybrid_label})"
 
-    label_suffix = f"_{args.run_label}" if args.run_label else ""
-    json_path = RESULTS_DIR / f"{filename_version}_cap{cap}{label_suffix}.json"
-    md_path = RESULTS_DIR / f"{filename_version}_cap{cap}{label_suffix}.md"
+    json_path = RESULTS_DIR / expected_report_filename(
+        mode, cap, args.run_label, args.hybrid_label
+    )
+    md_path = json_path.with_suffix(".md")
 
     json_path.write_text(
         json.dumps(report, indent=2, ensure_ascii=False),
