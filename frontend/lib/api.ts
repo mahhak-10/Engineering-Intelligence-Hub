@@ -166,6 +166,7 @@ export async function streamChat(
   let buffer = "";
   let answer = "";
   let final: Omit<ChatResponse, "answer"> | undefined;
+  let terminal = false;
   let eventName = "";
   let dataLines: string[] = [];
 
@@ -174,6 +175,7 @@ export async function streamChat(
     const lines = dataLines;
     eventName = "";
     dataLines = [];
+    if (terminal) return;
     if (lines.length === 0 || !["token", "reset", "final", "error"].includes(name)) return;
 
     let data: unknown;
@@ -195,6 +197,7 @@ export async function streamChat(
     } else if (name === "final") {
       if (!isFinalChatResponse(data)) throw new Error("The chat stream returned an invalid final response.");
       final = data;
+      terminal = true;
     } else {
       throw new Error(typeof data.detail === "string" ? data.detail : "Chat stream failed.");
     }

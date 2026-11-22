@@ -95,6 +95,14 @@ async function enqueue(page: Page, text: string) {
   }, text);
 }
 
+async function enqueueBytes(page: Page, bytes: number[]) {
+  await page.evaluate((chunk) => {
+    const controller = window.__eihStreamHarness?.controller;
+    if (!controller) throw new Error("The mocked stream has not started.");
+    controller.enqueue(new Uint8Array(chunk));
+  }, bytes);
+}
+
 async function closeStream(page: Page) {
   await page.evaluate(() => {
     const harness = window.__eihStreamHarness;
@@ -204,6 +212,75 @@ test("SSE parser dispatches a final event terminated by EOF", async ({ page }) =
   await expect(page.locator('main [role="alert"]')).toHaveCount(0);
 });
 
+test("SSE parser preserves UTF-8 characters split across byte chunks", async ({ page }) => {
+  await startStream(page);
+  const token = frame("token", { token: "UTF-8 split: café 🙂." });
+  const bytes = Array.from(new TextEncoder().encode(token));
+  const emojiStart = bytes.findIndex((byte) => byte === 0xf0);
+  expect(emojiStart).toBeGreaterThan(-1);
+  await enqueueBytes(page, bytes.slice(0, emojiStart + 2));
+  await enqueueBytes(page, bytes.slice(emojiStart + 2));
+  await enqueue(page, frame("final", finalData({ citations: [], insufficient_evidence: false })));
+  await closeStream(page);
+
+  await expect(page.getByText("UTF-8 split: café 🙂.")).toBeVisible();
+  await expect(page.getByText("Retrieval mode: vector")).toBeVisible();
+});
+
+test("incomplete malformed event at EOF fails without attaching final metadata", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page, "event: token\ndata: {\"token\":\"partial\"");
+  await closeStream(page);
+
+  await expect(page.locator('main [role="alert"]')).toContainText("malformed event data");
+  await expect(page.getByText("Retrieval mode: vector")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "[1]" })).toHaveCount(0);
+});
+
+test("first final event wins over duplicate final and trailing error events", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page,
+    frame("token", { token: "Terminal event answer." }) +
+    frame("final", finalData({ citations: [], insufficient_evidence: false, config: { mode: "vector", top_k: 5, model: "first" } })) +
+    frame("final", finalData({ citations: [], insufficient_evidence: true, config: { mode: "keyword", top_k: 5, model: "later" } })) +
+    frame("error", { detail: "late provider error" }),
+  );
+  await closeStream(page);
+
+  await expect(page.getByText("Terminal event answer.")).toBeVisible();
+  await expect(page.getByText("Retrieval mode: vector")).toBeVisible();
+  await expect(page.getByText("Retrieval mode: keyword")).toHaveCount(0);
+  await expect(page.locator('main [role="alert"]')).toHaveCount(0);
+  await expect(page.getByText("No sufficient evidence was found in the retrieved sources.")).toHaveCount(0);
+});
+
+test("error is terminal and a later final event cannot mark the answer successful", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page,
+    frame("token", { token: "Unfinished before provider error." }) +
+    frame("error", { detail: "provider failed" }) +
+    frame("final", finalData({ citations: [], insufficient_evidence: false })),
+  );
+
+  await expect(page.locator('main [role="alert"]')).toContainText("provider failed");
+  await expect(page.locator("article").filter({ hasText: "Unfinished before provider error." }).getByRole("status"))
+    .toHaveText("Response incomplete — generation was interrupted.");
+  await expect(page.getByText("Retrieval mode: vector")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "[1]" })).toHaveCount(0);
+});
+
+test("duplicate error events produce one error state and no successful metadata", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page,
+    frame("error", { detail: "first provider error" }) +
+    frame("error", { detail: "duplicate provider error" }),
+  );
+
+  await expect(page.locator('main [role="alert"]')).toContainText("first provider error");
+  await expect(page.locator('main [role="alert"]')).toHaveCount(1);
+  await expect(page.getByText("Retrieval mode: vector")).toHaveCount(0);
+});
+
 test("malformed JSON reports a stream error and cancels the unread body", async ({ page }) => {
   await startStream(page);
   await enqueue(page, frame("token", { token: "Partial before malformed data." }));
@@ -253,6 +330,94 @@ test("Cancel aborts after partial output and never attaches final metadata", asy
   await expect(page.getByText("Retrieval mode: vector")).toHaveCount(0);
 });
 
+test("cancelled partial answer is visibly marked incomplete", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page, frame("token", { token: "Cancelled partial answer." }));
+  await expect(page.getByText("Cancelled partial answer.")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  const answer = page.locator("article").filter({ hasText: "Cancelled partial answer." });
+  await expect(answer.getByRole("status")).toHaveText("Response incomplete — generation was cancelled.");
+  await expect(answer.getByText("Sources (1)")).toHaveCount(0);
+  await expect(answer.getByRole("button", { name: "[1]" })).toHaveCount(0);
+});
+
+test("interrupted partial answer is visibly marked incomplete", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page, frame("token", { token: "Interrupted partial answer." }));
+  await page.evaluate(() => window.__eihStreamHarness?.controller?.error(new TypeError("mock network disconnect")));
+
+  const answer = page.locator("article").filter({ hasText: "Interrupted partial answer." });
+  await expect(answer.getByRole("status")).toHaveText("Response incomplete — generation was interrupted.");
+  await expect(page.getByRole("button", { name: "Retry last question" })).toBeVisible();
+  await expect(answer.getByText("Sources (1)")).toHaveCount(0);
+});
+
+test("successful completion does not show an incomplete label", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page,
+    frame("token", { token: "Completed answer." }) +
+    frame("final", finalData({ insufficient_evidence: false })),
+  );
+  await closeStream(page);
+
+  const answer = page.locator("article").filter({ hasText: "Completed answer." });
+  await expect(answer.getByRole("status")).toHaveCount(0);
+});
+
+test("completed answer retains its citation links and source metadata", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page,
+    frame("token", { token: "Cited completed answer [1]." }) +
+    frame("final", finalData({ insufficient_evidence: false })),
+  );
+  await closeStream(page);
+
+  const answer = page.locator("article").filter({ hasText: "Cited completed answer [1]." });
+  await expect(answer.getByRole("button", { name: "[1]" })).toBeVisible();
+  await answer.getByText("Sources (1)").click();
+  await expect(answer.getByText("src/stream.py")).toBeVisible();
+});
+
+test("successful retry does not mark its completed answer incomplete", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page, frame("token", { token: "First attempt partial." }));
+  await page.evaluate(() => window.__eihStreamHarness?.controller?.error(new TypeError("mock network disconnect")));
+  await expect(page.getByRole("button", { name: "Retry last question" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Retry last question" }).click();
+  await expect.poll(() => page.evaluate(() => window.__eihStreamHarness?.requestCount ?? 0)).toBe(2);
+  await enqueue(page,
+    frame("token", { token: "Retry completed answer." }) +
+    frame("final", finalData({ citations: [], insufficient_evidence: false })),
+  );
+  await closeStream(page);
+
+  const completed = page.locator("article").filter({ hasText: "Retry completed answer." });
+  await expect(completed.getByRole("status")).toHaveCount(0);
+  const firstAttempt = page.locator("article").filter({ hasText: "First attempt partial." });
+  await expect(firstAttempt.getByRole("status")).toHaveText("Response incomplete — generation was interrupted.");
+});
+
+test("switching conversations does not attach incomplete state to the saved thread", async ({ page }) => {
+  await startStream(page);
+  await enqueue(page, frame("token", { token: "Old conversation partial." }));
+  await page.getByRole("button", { name: "Saved thread A saved question" }).click();
+
+  const saved = page.locator("article").filter({ hasText: "Saved answer remains here." });
+  await expect(saved).toBeVisible();
+  await expect(saved.getByRole("status")).toHaveCount(0);
+  await expect(page.getByText("Old conversation partial.")).toHaveCount(0);
+});
+
+test("cancelling before any answer text does not render an empty incomplete card", async ({ page }) => {
+  await startStream(page);
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await expect(page.getByRole("status", { name: "Response incomplete — generation was cancelled." })).toHaveCount(0);
+  await expect(page.locator("article").filter({ hasText: "Engineering Hub" })).toHaveCount(0);
+});
+
 test("network failure after partial output shows an error without final metadata", async ({ page }) => {
   await startStream(page);
   await enqueue(page, frame("token", { token: "Network interrupted [1]." }));
@@ -295,12 +460,41 @@ test("late events from an old stream cannot replace the selected conversation", 
   await page.getByRole("button", { name: "Saved thread A saved question" }).click();
   await expect(page.getByText("Saved answer remains here.")).toBeVisible();
 
-  await enqueue(page, frame("token", { token: " Late old-thread token." }));
-  await enqueue(page, frame("final", finalData({ insufficient_evidence: false })));
+  await enqueue(page,
+    frame("token", { token: " Late old-thread token." }) +
+    frame("reset", { answer: "Replacement from old stream." }) +
+    frame("token", { token: " More stale output." }) +
+    frame("final", finalData({ insufficient_evidence: false })) +
+    frame("error", { detail: "stale terminal error" }),
+  );
   await closeStream(page);
 
   await expect(page.getByText("Saved answer remains here.")).toBeVisible();
   await expect(page.getByText("Old thread partial. Late old-thread token.")).toHaveCount(0);
+  await expect(page.getByText("Replacement from old stream.")).toHaveCount(0);
+  await expect(page.locator('main [role="alert"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "[1]" })).toHaveCount(0);
+});
+
+test("late events after New Chat cannot restore old output or clear the new chat", async ({ page }) => {
+  await installMockStream(page, false);
+  await startStream(page);
+  await enqueue(page, frame("token", { token: "Old partial answer." }));
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(page.getByText("What would you like to understand?")).toBeVisible();
+
+  await enqueue(page,
+    frame("token", { token: " Stale token." }) +
+    frame("reset", { answer: "Stale reset." }) +
+    frame("final", finalData({ citations: [], insufficient_evidence: false })) +
+    frame("error", { detail: "stale error" }),
+  );
+  await closeStream(page);
+
+  await expect(page.getByText("What would you like to understand?")).toBeVisible();
+  await expect(page.getByText("Old partial answer.")).toHaveCount(0);
+  await expect(page.getByText("Stale reset.")).toHaveCount(0);
+  await expect(page.locator('main [role="alert"]')).toHaveCount(0);
   await expect(page.getByRole("button", { name: "[1]" })).toHaveCount(0);
 });
 

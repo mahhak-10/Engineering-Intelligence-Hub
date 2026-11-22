@@ -700,6 +700,87 @@ test("browser back and forward restore the previously selected conversation", as
   await expect(page.getByText("Second saved response.")).toBeVisible();
 });
 
+test("inline citation markers absent from citations metadata stay plain text", async ({ page }) => {
+  const source = { id: "chunk-undeclared", path: "src/undeclared.py", heading: "Undeclared", start_line: 1, end_line: 2, page_number: null, score: 0.8, snippet: "Source exists but is not cited." };
+  await page.route("**/chat/stream", (route) => route.fulfill({
+    status: 200, contentType: "text/event-stream",
+    body: [
+      `event: token\ndata: ${JSON.stringify({ token: "Undeclared marker [1]." })}\n\n`,
+      `event: final\ndata: ${JSON.stringify({ citations: [], insufficient_evidence: false, sources: [source], latency_ms: 8, context_truncated: false, conversation_id: conversationId, config: { mode: "vector", top_k: 5, model: "ui-test" } })}\n\n`,
+    ].join(""),
+  }));
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "Your question" }).fill("Check citation metadata");
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByText("Undeclared marker [1].")).toBeVisible();
+  await expect(page.getByRole("button", { name: "[1]", exact: true })).toHaveCount(0);
+});
+
+test("inline citation marker without a source position stays plain text", async ({ page }) => {
+  const source = { id: "chunk-one", path: "src/one.py", heading: "Only source", start_line: 1, end_line: 2, page_number: null, score: 0.8, snippet: "Only source excerpt." };
+  await page.route("**/chat/stream", (route) => route.fulfill({
+    status: 200, contentType: "text/event-stream",
+    body: [
+      `event: token\ndata: ${JSON.stringify({ token: "No source two [2]." })}\n\n`,
+      `event: final\ndata: ${JSON.stringify({ citations: [1], insufficient_evidence: false, sources: [source], latency_ms: 8, context_truncated: false, conversation_id: conversationId, config: { mode: "vector", top_k: 5, model: "ui-test" } })}\n\n`,
+    ].join(""),
+  }));
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "Your question" }).fill("Check missing source mapping");
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByText("No source two [2].")).toBeVisible();
+  await expect(page.getByRole("button", { name: "[2]", exact: true })).toHaveCount(0);
+});
+
+test("multiple declared citations link to their matching source positions", async ({ page }) => {
+  const sources = [
+    { id: "chunk-one", path: "src/one.py", heading: "First source", start_line: 1, end_line: 2, page_number: null, score: 0.8, snippet: "First excerpt." },
+    { id: "chunk-two", path: "src/two.py", heading: "Second source", start_line: 3, end_line: 4, page_number: null, score: 0.7, snippet: "Second excerpt." },
+  ];
+  await page.route("**/chat/stream", (route) => route.fulfill({
+    status: 200, contentType: "text/event-stream",
+    body: [
+      `event: token\ndata: ${JSON.stringify({ token: "First claim [1], second claim [2]." })}\n\n`,
+      `event: final\ndata: ${JSON.stringify({ citations: [1, 2], insufficient_evidence: false, sources, latency_ms: 8, context_truncated: false, conversation_id: conversationId, config: { mode: "vector", top_k: 5, model: "ui-test" } })}\n\n`,
+    ].join(""),
+  }));
+  for (const source of sources) {
+    await page.route(`**/sources/${source.id}`, (route) => route.fulfill({
+      json: { ...source, repo: "eih", type: "code", symbol: null, text: `Expanded ${source.heading}.` },
+    }));
+  }
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "Your question" }).fill("Compare two sources");
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByRole("button", { name: "[1]", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "[2]", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "[1]", exact: true }).click();
+  await expect(page.getByText("Expanded First source.")).toBeVisible();
+  await page.getByRole("button", { name: "[2]", exact: true }).click();
+  await expect(page.getByText("Expanded Second source.")).toBeVisible();
+});
+
+test("saved citation metadata restores declared links and leaves undeclared markers plain", async ({ page }) => {
+  const source = { id: "chunk-saved", path: "src/saved.py", heading: "Saved source", start_line: 5, end_line: 7, page_number: null, score: 0.9, snippet: "Saved excerpt." };
+  const secondSource = { id: "chunk-saved-two", path: "src/other.py", heading: "Other source", start_line: 8, end_line: 9, page_number: null, score: 0.7, snippet: "Other excerpt." };
+  await page.route(`**/conversations/${conversationId}`, (route) => route.fulfill({ json: {
+    conversation_id: conversationId,
+    messages: [
+      { role: "user", content: "Restore citation links" },
+      { role: "assistant", content: "Declared source [1]. Undeclared marker [2].", citations: { indices: [1], sources: [source, secondSource], retrieval_mode: "vector", insufficient_evidence: false } },
+    ],
+  } }));
+  await page.route(`**/sources/${source.id}`, (route) => route.fulfill({
+    json: { ...source, repo: "eih", type: "code", symbol: null, text: "Expanded saved source." },
+  }));
+  await page.goto(`/?conversation=${conversationId}`);
+  const answer = page.locator("article").filter({ hasText: "Declared source [1]." });
+  await expect(answer.getByRole("button", { name: "[1]", exact: true })).toBeVisible();
+  await expect(answer.getByRole("button", { name: "[2]", exact: true })).toHaveCount(0);
+  await answer.getByRole("button", { name: "[1]", exact: true }).click();
+  await expect(page.getByText("Expanded saved source.")).toBeVisible();
+});
+
 test("asking streams an answer and clicking its citation opens the matching source", async ({ page }) => {
   const chunkId = "a".repeat(64);
   const source = {
