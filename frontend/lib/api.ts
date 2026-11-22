@@ -51,6 +51,54 @@ export type ChatResponse = {
   config: { mode?: RetrievalMode; top_k: number; model: string };
 };
 
+const retrievalModes: readonly RetrievalMode[] = [
+  "vector", "hybrid", "keyword", "keyword_or", "keyword_identifier", "keyword_combined",
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isNullableFiniteNumber(value: unknown): value is number | null {
+  return value === null || isFiniteNumber(value);
+}
+
+function isChatSource(value: unknown): value is ChatSource {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string"
+    && typeof value.path === "string"
+    && (typeof value.heading === "string" || value.heading === null)
+    && isNullableFiniteNumber(value.start_line)
+    && isNullableFiniteNumber(value.end_line)
+    && isNullableFiniteNumber(value.page_number)
+    && isFiniteNumber(value.score)
+    && typeof value.snippet === "string";
+}
+
+function isFinalChatResponse(value: unknown): value is Omit<ChatResponse, "answer"> {
+  if (!isRecord(value)) return false;
+  const sources = value.sources;
+  const citations = value.citations;
+  const config = value.config;
+  if (!Array.isArray(sources) || !sources.every(isChatSource)) return false;
+  if (!Array.isArray(citations)
+    || !citations.every((citation) => typeof citation === "number"
+      && Number.isSafeInteger(citation) && citation > 0 && citation <= sources.length)) return false;
+  if (typeof value.insufficient_evidence !== "boolean"
+    || !isFiniteNumber(value.latency_ms) || value.latency_ms < 0
+    || typeof value.context_truncated !== "boolean"
+    || typeof value.conversation_id !== "string" || value.conversation_id.length === 0
+    || !isRecord(config)
+    || !Number.isSafeInteger(config.top_k) || (config.top_k as number) < 1
+    || typeof config.model !== "string") return false;
+  return config.mode === undefined
+    || (typeof config.mode === "string" && retrievalModes.includes(config.mode as RetrievalMode));
+}
+
 export type SearchRequest = {
   query: string;
   match_count?: number;
@@ -118,29 +166,89 @@ export async function streamChat(
   let buffer = "";
   let answer = "";
   let final: Omit<ChatResponse, "answer"> | undefined;
-  while (true) {
-    const { value, done } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const events = buffer.split("\n\n");
-    buffer = events.pop() ?? "";
-    for (const event of events) {
-      const eventName = event.match(/^event: (.+)$/m)?.[1];
-      const dataLine = event.match(/^data: (.+)$/m)?.[1];
-      if (!eventName || !dataLine) continue;
-      const data = JSON.parse(dataLine) as { token?: string; detail?: string } & Omit<ChatResponse, "answer">;
-      if (eventName === "token") {
-        answer += data.token ?? "";
-        onAnswer(answer);
-      } else if (eventName === "reset") {
-        answer = (data as { answer?: string }).answer ?? "";
-        onAnswer(answer);
-      } else if (eventName === "final") final = data;
-      else if (eventName === "error") throw new Error(data.detail ?? "Chat stream failed.");
+  let eventName = "";
+  let dataLines: string[] = [];
+
+  const dispatchEvent = () => {
+    const name = eventName;
+    const lines = dataLines;
+    eventName = "";
+    dataLines = [];
+    if (lines.length === 0 || !["token", "reset", "final", "error"].includes(name)) return;
+
+    let data: unknown;
+    try {
+      data = JSON.parse(lines.join("\n"));
+    } catch {
+      throw new Error("The chat stream contained malformed event data.");
     }
-    if (done) break;
+    if (!isRecord(data)) throw new Error("The chat stream contained an invalid event.");
+
+    if (name === "token") {
+      if (typeof data.token !== "string") throw new Error("The chat stream contained an invalid token event.");
+      answer += data.token;
+      onAnswer(answer);
+    } else if (name === "reset") {
+      if (typeof data.answer !== "string") throw new Error("The chat stream contained an invalid reset event.");
+      answer = data.answer;
+      onAnswer(answer);
+    } else if (name === "final") {
+      if (!isFinalChatResponse(data)) throw new Error("The chat stream returned an invalid final response.");
+      final = data;
+    } else {
+      throw new Error(typeof data.detail === "string" ? data.detail : "Chat stream failed.");
+    }
+  };
+
+  const processLine = (line: string) => {
+    if (line === "") {
+      dispatchEvent();
+      return;
+    }
+    if (line.startsWith(":")) return;
+    const colon = line.indexOf(":");
+    const field = colon < 0 ? line : line.slice(0, colon);
+    let value = colon < 0 ? "" : line.slice(colon + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "event") eventName = value;
+    else if (field === "data") dataLines.push(value);
+  };
+
+  const processAvailableLines = (eof: boolean) => {
+    while (true) {
+      const delimiterIndex = buffer.search(/[\r\n]/);
+      if (delimiterIndex < 0) break;
+      const delimiter = buffer[delimiterIndex];
+      if (delimiter === "\r" && delimiterIndex === buffer.length - 1 && !eof) break;
+      const delimiterLength = delimiter === "\r" && buffer[delimiterIndex + 1] === "\n" ? 2 : 1;
+      const line = buffer.slice(0, delimiterIndex);
+      buffer = buffer.slice(delimiterIndex + delimiterLength);
+      processLine(line);
+    }
+    if (eof) {
+      if (buffer.length > 0) processLine(buffer);
+      buffer = "";
+      // SSE normally dispatches on a blank line. At EOF, dispatch a complete
+      // pending event too, as required for a final event without a delimiter.
+      dispatchEvent();
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      processAvailableLines(done);
+      if (done) break;
+    }
+    if (!final) throw new Error("The chat stream ended before its final event.");
+    return { ...final, answer };
+  } catch (cause) {
+    try { await reader.cancel(cause); } catch { /* Preserve the original parse, network, or abort error. */ }
+    throw cause;
+  } finally {
+    try { reader.releaseLock(); } catch { /* A pending read can keep the lock until the stream settles. */ }
   }
-  if (!final) throw new Error("The chat stream ended before its final event.");
-  return { ...final, answer } as ChatResponse;
 }
 
 export const search = (request: SearchRequest) =>

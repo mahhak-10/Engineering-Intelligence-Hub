@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-const applicationApi = "http://localhost:8000";
+function isApiRequestUrl(value: string) {
+  return /^\/(conversations|documents|chat|sources)(\/|$)/.test(new URL(value).pathname);
+}
 const conversationId = "00000000-0000-0000-0000-000000000001";
 const secondConversationId = "00000000-0000-0000-0000-000000000002";
 const libraryFixture = [
@@ -11,7 +13,7 @@ const libraryFixture = [
 ];
 
 test.beforeEach(async ({ page }) => {
-  await page.route(`${applicationApi}/**`, async (route) => {
+  await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/conversations" && route.request().method() === "GET") {
       await route.fulfill({ json: { conversations: [{ id: conversationId, title: "Requests chat", preview: "How do timeouts work?", updated_at: "2026-11-16T00:00:00Z" }] } });
@@ -25,6 +27,14 @@ test.beforeEach(async ({ page }) => {
       await route.fulfill({ json: { documents: [] } });
       return;
     }
+    if (isApiRequestUrl(route.request().url())) {
+      await route.fulfill({ status: 404, json: { detail: "Unexpected API request in UI smoke test." } });
+      return;
+    }
+    if (["localhost", "127.0.0.1"].includes(url.hostname) && ["3000", "3200", "3399", "3417"].includes(url.port)) {
+      await route.continue();
+      return;
+    }
     await route.fulfill({ status: 404, json: { detail: "Unexpected API request in UI smoke test." } });
   });
 });
@@ -36,10 +46,10 @@ test("homepage renders the chat controls and expected content without browser/AP
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   page.on("pageerror", (error) => consoleErrors.push(error.message));
   page.on("requestfailed", (request) => {
-    if (request.url().startsWith(applicationApi)) failedRequests.push(`${request.method()} ${request.url()}`);
+    if (isApiRequestUrl(request.url())) failedRequests.push(`${request.method()} ${request.url()}`);
   });
   page.on("response", (response) => {
-    if (response.url().startsWith(applicationApi) && response.status() >= 400) {
+    if (isApiRequestUrl(response.url()) && response.status() >= 400) {
       badApiResponses.push(`${response.status()} ${response.url()}`);
     }
   });
@@ -51,7 +61,7 @@ test("homepage renders the chat controls and expected content without browser/AP
   await expect(page.getByRole("combobox", { name: "Retrieval" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Ask" })).toBeDisabled();
   await expect(page.getByText("What would you like to understand?")).toBeVisible();
-  await expect.poll(() => page.evaluate((base) => performance.getEntriesByType("resource").filter((entry) => entry.name.startsWith(base)).length, applicationApi)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => performance.getEntriesByType("resource").filter((entry) => { try { return /^\/(conversations|documents)(\/|$)/.test(new URL(entry.name).pathname); } catch { return false; } }).length)).toBeGreaterThan(0);
 
   expect(consoleErrors).toEqual([]);
   expect(failedRequests).toEqual([]);
@@ -60,7 +70,7 @@ test("homepage renders the chat controls and expected content without browser/AP
 
 test("saved answers retain their own historical retrieval modes when the selector changes", async ({ page }) => {
   const source = { id: "chunk-history", path: "src/history.py", repo: "eih", type: "code", heading: "History", page_number: null, start_line: 1, end_line: 2, score: 0.91, snippet: "Saved source" };
-  await page.route(`${applicationApi}/conversations/${conversationId}`, async (route) => route.fulfill({ json: {
+  await page.route(`**/conversations/${conversationId}`, async (route) => route.fulfill({ json: {
     conversation_id: conversationId,
     messages: [
       { role: "user", content: "What is saved?" },
@@ -96,7 +106,7 @@ test("suggested questions populate the composer without submitting", async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   let chatRequests = 0;
   page.on("request", (request) => {
-    if (request.url() === `${applicationApi}/chat/stream`) chatRequests += 1;
+    if (new URL(request.url()).pathname === "/chat/stream") chatRequests += 1;
   });
 
   await page.goto("/");
@@ -127,7 +137,7 @@ test("library page renders upload and empty-state controls without browser/API e
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   page.on("pageerror", (error) => consoleErrors.push(error.message));
   page.on("requestfailed", (request) => {
-    if (request.url().startsWith(applicationApi)) failedRequests.push(`${request.method()} ${request.url()}`);
+    if (isApiRequestUrl(request.url())) failedRequests.push(`${request.method()} ${request.url()}`);
   });
 
   await page.goto("/library");
@@ -138,14 +148,14 @@ test("library page renders upload and empty-state controls without browser/API e
   await expect(page.getByLabel("Document file")).toBeVisible();
   await expect(page.getByRole("button", { name: "Upload document" })).toBeVisible();
   await expect(page.getByText("No documents have been added yet.")).toBeVisible();
-  await expect.poll(() => page.evaluate((base) => performance.getEntriesByType("resource").filter((entry) => entry.name.startsWith(base)).length, applicationApi)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => performance.getEntriesByType("resource").filter((entry) => { try { return /^\/(conversations|documents)(\/|$)/.test(new URL(entry.name).pathname); } catch { return false; } }).length)).toBeGreaterThan(0);
 
   expect(consoleErrors).toEqual([]);
   expect(failedRequests).toEqual([]);
 });
 
 test("library keeps its loading state visible until the initial documents request resolves", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 600));
     await route.fulfill({ json: { documents: [] } });
   });
@@ -158,7 +168,7 @@ test("library keeps its loading state visible until the initial documents reques
 
 test("library search trims whitespace, ignores filename case, and makes no request per keystroke", async ({ page }) => {
   let documentRequests = 0;
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     documentRequests += 1;
     await route.fulfill({ json: { documents: libraryFixture } });
   });
@@ -174,7 +184,7 @@ test("library search trims whitespace, ignores filename case, and makes no reque
 });
 
 test("library status filter groups queued with indexing and separates ready and failed", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: libraryFixture } });
   });
 
@@ -194,7 +204,7 @@ test("library status filter groups queued with indexing and separates ready and 
 });
 
 test("library sorts by updated timestamp and filename in both directions", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: libraryFixture } });
   });
 
@@ -212,7 +222,7 @@ test("library sorts by updated timestamp and filename in both directions", async
 });
 
 test("library shows a no-matches state and Clear filters restores the list", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: libraryFixture } });
   });
 
@@ -226,7 +236,7 @@ test("library shows a no-matches state and Clear filters restores the list", asy
 });
 
 test("library distinguishes an empty collection from a documents API error", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ status: 503, json: { detail: "Document service unavailable" } });
   });
 
@@ -238,7 +248,7 @@ test("library distinguishes an empty collection from a documents API error", asy
 });
 
 test("dashboard renders derived knowledge counts and recent conversations", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: [
       { document_id: "doc-ready-1", source_path: "uploads/ready-one.md", status: "ready", error_message: null, page_count: null, updated_at: "2026-11-17T00:00:00Z" },
       { document_id: "doc-ready-2", source_path: "uploads/ready-two.md", status: "indexed", error_message: null, page_count: null, updated_at: "2026-11-17T00:00:00Z" },
@@ -247,7 +257,7 @@ test("dashboard renders derived knowledge counts and recent conversations", asyn
       { document_id: "doc-failed", source_path: "uploads/failed.md", status: "failed", error_message: "Parse failed", page_count: null, updated_at: "2026-11-17T00:00:00Z" },
     ] } });
   });
-  await page.route(`${applicationApi}/conversations`, async (route) => {
+  await page.route(`**/conversations`, async (route) => {
     await route.fulfill({ json: { conversations: [
       { id: conversationId, title: "Timeout patterns", preview: "How do timeouts work?", updated_at: "2026-11-17T00:00:00Z" },
       { id: secondConversationId, title: "Retry guidance", preview: "When should retries be used?", updated_at: "2026-11-16T00:00:00Z" },
@@ -264,11 +274,11 @@ test("dashboard renders derived knowledge counts and recent conversations", asyn
 });
 
 test("dashboard shows accessible loading placeholders while data is pending", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 800));
     await route.fulfill({ json: { documents: [] } });
   });
-  await page.route(`${applicationApi}/conversations`, async (route) => {
+  await page.route(`**/conversations`, async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 800));
     await route.fulfill({ json: { conversations: [] } });
   });
@@ -280,10 +290,10 @@ test("dashboard shows accessible loading placeholders while data is pending", as
 });
 
 test("dashboard shows zero counts and an empty conversation state for successful empty data", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: [] } });
   });
-  await page.route(`${applicationApi}/conversations`, async (route) => {
+  await page.route(`**/conversations`, async (route) => {
     await route.fulfill({ json: { conversations: [] } });
   });
 
@@ -296,10 +306,10 @@ test("dashboard shows zero counts and an empty conversation state for successful
 });
 
 test("dashboard marks failed API data unavailable instead of showing zero", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ status: 500, json: { detail: "Document service unavailable" } });
   });
-  await page.route(`${applicationApi}/conversations`, async (route) => {
+  await page.route(`**/conversations`, async (route) => {
     await route.fulfill({ status: 503, json: { detail: "Conversation service unavailable" } });
   });
 
@@ -363,11 +373,11 @@ test("dashboard stays usable on a narrow mobile viewport", async ({ page }) => {
 
 test("library upload accepts a document and reports background indexing", async ({ page }) => {
   let uploadRequests = 0;
-  await page.route(`${applicationApi}/documents/upload`, async (route) => {
+  await page.route(`**/documents/upload`, async (route) => {
     uploadRequests += 1;
     await route.fulfill({ json: { id: "doc-new", status: "queued", duplicate: false } });
   });
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: [{ document_id: "doc-new", source_path: "uploads/guide.md", status: "queued", error_message: null, page_count: null, updated_at: "2026-11-17T00:00:00Z" }] } });
   });
 
@@ -380,10 +390,10 @@ test("library upload accepts a document and reports background indexing", async 
 });
 
 test("library explains duplicate uploads without claiming a new document", async ({ page }) => {
-  await page.route(`${applicationApi}/documents/upload`, async (route) => {
+  await page.route(`**/documents/upload`, async (route) => {
     await route.fulfill({ json: { id: "doc-existing", status: "ready", duplicate: true } });
   });
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: [{ document_id: "doc-existing", source_path: "uploads/guide.md", status: "ready", error_message: null, page_count: 2, updated_at: "2026-11-17T00:00:00Z" }] } });
   });
 
@@ -394,7 +404,7 @@ test("library explains duplicate uploads without claiming a new document", async
 });
 
 test("library shows document statuses and errors without horizontal overflow", async ({ page }) => {
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: [
       { document_id: "doc-queued", source_path: "uploads/queued.pdf", status: "queued", error_message: null, page_count: null, updated_at: "2026-11-17T00:00:00Z" },
       { document_id: "doc-indexing", source_path: "uploads/indexing.txt", status: "indexing", error_message: null, page_count: null, updated_at: "2026-11-17T00:00:00Z" },
@@ -419,10 +429,10 @@ test("library shows document statuses and errors without horizontal overflow", a
 
 test("library deletion requires confirmation and cancel does not call the API", async ({ page }) => {
   let deleteRequests = 0;
-  await page.route(`${applicationApi}/documents`, async (route) => {
+  await page.route(`**/documents`, async (route) => {
     await route.fulfill({ json: { documents: [{ document_id: "doc-delete", source_path: "uploads/remove-me.txt", status: "ready", error_message: null, page_count: null, updated_at: "2026-11-17T00:00:00Z" }] } });
   });
-  await page.route(`${applicationApi}/documents/doc-delete`, async (route) => {
+  await page.route(`**/documents/doc-delete`, async (route) => {
     if (route.request().method() === "DELETE") {
       deleteRequests += 1;
       await route.fulfill({ status: 204 });
@@ -537,7 +547,7 @@ test("desktop navigation remains visible without the mobile drawer", async ({ pa
 });
 
 test("New chat resets the current chat without navigating away", async ({ page }) => {
-  await page.route(`${applicationApi}/chat/stream`, (route) => route.fulfill({
+  await page.route(`**/chat/stream`, (route) => route.fulfill({
     status: 200,
     contentType: "text/event-stream",
     body: [
@@ -559,15 +569,15 @@ test("New chat resets the current chat without navigating away", async ({ page }
 test("dashboard conversation card opens its exact saved chat without mutations", async ({ page }) => {
   const mutations: string[] = [];
   page.on("request", (request) => {
-    if (request.url().startsWith(applicationApi) && ["POST", "PATCH", "DELETE"].includes(request.method())) mutations.push(request.method());
+    if (isApiRequestUrl(request.url()) && ["POST", "PATCH", "DELETE"].includes(request.method())) mutations.push(request.method());
   });
-  await page.route(`${applicationApi}/conversations`, async (route) => {
+  await page.route(`**/conversations`, async (route) => {
     await route.fulfill({ json: { conversations: [
       { id: conversationId, title: "Timeout patterns", preview: "How do timeouts work?", updated_at: "2026-11-17T00:00:00Z" },
       { id: secondConversationId, title: "Retry guidance", preview: "When should retries be used?", updated_at: "2026-11-16T00:00:00Z" },
     ] } });
   });
-  await page.route(`${applicationApi}/conversations/${secondConversationId}`, async (route) => {
+  await page.route(`**/conversations/${secondConversationId}`, async (route) => {
     await route.fulfill({ json: { conversation_id: secondConversationId, messages: [
       { role: "user", content: "When should retries be used?" },
       { role: "assistant", content: "Saved retry guidance." },
@@ -585,7 +595,7 @@ test("dashboard conversation card opens its exact saved chat without mutations",
 test("direct chat deep link and refresh restore the selected saved conversation", async ({ page }) => {
   let detailRequests = 0;
   page.on("request", (request) => {
-    if (request.url() === `${applicationApi}/conversations/${conversationId}` && request.method() === "GET") detailRequests += 1;
+    if (new URL(request.url()).pathname === `/conversations/${conversationId}` && request.method() === "GET") detailRequests += 1;
   });
 
   await page.goto(`/?conversation=${conversationId}`);
@@ -601,8 +611,8 @@ test("missing and malformed conversation links are safe and do not mutate data",
   let detailRequests = 0;
   let mutations = 0;
   page.on("request", (request) => {
-    if (request.url().startsWith(`${applicationApi}/conversations/`) && request.method() === "GET") detailRequests += 1;
-    if (request.url().startsWith(applicationApi) && ["POST", "PATCH", "DELETE"].includes(request.method())) mutations += 1;
+    if (new URL(request.url()).pathname.startsWith("/conversations/") && request.method() === "GET") detailRequests += 1;
+    if (isApiRequestUrl(request.url()) && ["POST", "PATCH", "DELETE"].includes(request.method())) mutations += 1;
   });
 
   await page.goto("/?conversation=not-a-valid-id");
@@ -614,7 +624,7 @@ test("missing and malformed conversation links are safe and do not mutate data",
 test("New Chat clears the deep link without creating a conversation", async ({ page }) => {
   let mutations = 0;
   page.on("request", (request) => {
-    if (request.url().startsWith(applicationApi) && ["POST", "PATCH", "DELETE"].includes(request.method())) mutations += 1;
+    if (isApiRequestUrl(request.url()) && ["POST", "PATCH", "DELETE"].includes(request.method())) mutations += 1;
   });
 
   await page.goto(`/?conversation=${conversationId}`);
@@ -627,17 +637,17 @@ test("New Chat clears the deep link without creating a conversation", async ({ p
 });
 
 test("sidebar selection updates the URL and rapid changes ignore stale responses", async ({ page }) => {
-  await page.route(`${applicationApi}/conversations`, async (route) => {
+  await page.route(`**/conversations`, async (route) => {
     await route.fulfill({ json: { conversations: [
       { id: conversationId, title: "Slow thread", preview: "Older request", updated_at: "2026-11-17T00:00:00Z" },
       { id: secondConversationId, title: "Fast thread", preview: "Current request", updated_at: "2026-11-16T00:00:00Z" },
     ] } });
   });
-  await page.route(`${applicationApi}/conversations/${conversationId}`, async (route) => {
+  await page.route(`**/conversations/${conversationId}`, async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     await route.fulfill({ json: { conversation_id: conversationId, messages: [{ role: "assistant", content: "Stale slow response." }] } });
   });
-  await page.route(`${applicationApi}/conversations/${secondConversationId}`, async (route) => {
+  await page.route(`**/conversations/${secondConversationId}`, async (route) => {
     await route.fulfill({ json: { conversation_id: secondConversationId, messages: [{ role: "assistant", content: "Current fast response." }] } });
   });
 
@@ -652,7 +662,7 @@ test("sidebar selection updates the URL and rapid changes ignore stale responses
 
 test("nonexistent deep links show a load error and New Chat recovers", async ({ page }) => {
   const missingId = "00000000-0000-0000-0000-000000000099";
-  await page.route(`${applicationApi}/conversations/${missingId}`, async (route) => {
+  await page.route(`**/conversations/${missingId}`, async (route) => {
     await route.fulfill({ status: 404, json: { detail: "Conversation not found" } });
   });
 
@@ -664,16 +674,16 @@ test("nonexistent deep links show a load error and New Chat recovers", async ({ 
 });
 
 test("browser back and forward restore the previously selected conversation", async ({ page }) => {
-  await page.route(`${applicationApi}/conversations`, async (route) => {
+  await page.route(`**/conversations`, async (route) => {
     await route.fulfill({ json: { conversations: [
       { id: conversationId, title: "First thread", preview: "First preview", updated_at: "2026-11-17T00:00:00Z" },
       { id: secondConversationId, title: "Second thread", preview: "Second preview", updated_at: "2026-11-16T00:00:00Z" },
     ] } });
   });
-  await page.route(`${applicationApi}/conversations/${conversationId}`, async (route) => {
+  await page.route(`**/conversations/${conversationId}`, async (route) => {
     await route.fulfill({ json: { messages: [{ role: "assistant", content: "First saved response." }] } });
   });
-  await page.route(`${applicationApi}/conversations/${secondConversationId}`, async (route) => {
+  await page.route(`**/conversations/${secondConversationId}`, async (route) => {
     await route.fulfill({ json: { messages: [{ role: "assistant", content: "Second saved response." }] } });
   });
 
@@ -702,7 +712,7 @@ test("asking streams an answer and clicking its citation opens the matching sour
     score: 0.91,
     snippet: "Short source preview.",
   };
-  await page.route(`${applicationApi}/chat/stream`, (route) => route.fulfill({
+  await page.route(`**/chat/stream`, (route) => route.fulfill({
     status: 200,
     contentType: "text/event-stream",
     body: [
@@ -710,7 +720,7 @@ test("asking streams an answer and clicking its citation opens the matching sour
       `event: final\ndata: ${JSON.stringify({ citations: [1], insufficient_evidence: false, sources: [source], latency_ms: 12, context_truncated: false, conversation_id: "00000000-0000-0000-0000-000000000001", config: { mode: "vector", top_k: 5, model: "ui-test" } })}\n\n`,
     ].join(""),
   }));
-  await page.route(`${applicationApi}/sources/${chunkId}`, (route) => route.fulfill({
+  await page.route(`**/sources/${chunkId}`, (route) => route.fulfill({
     json: { ...source, repo: "uploads", type: "doc", symbol: null, text: "Expanded source body from PDF page four." },
   }));
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import AppShell from "../components/app-shell";
@@ -42,11 +42,26 @@ function ChatPage() {
   const [retryQuestion, setRetryQuestion] = useState("");
   const [loadingConversation, setLoadingConversation] = useState(false);
   const requestGeneration = useRef(0);
+  const streamGeneration = useRef(0);
+  const activeStream = useRef<{ id: number; controller: AbortController; conversationId?: string } | null>(null);
   const conversationRequests = useRef(new Map<string, ReturnType<typeof fetchConversation>>());
   useEffect(() => { void listConversations().then(setConversations).catch(() => undefined); }, []);
 
+  const abortActiveStream = useCallback(() => {
+    const current = activeStream.current;
+    activeStream.current = null;
+    if (current) current.controller.abort();
+  }, []);
+
+  const invalidateActiveStream = useCallback(() => {
+    abortActiveStream();
+    setController(null);
+    setLoading(false);
+  }, [abortActiveStream]);
+
   function resetChat() {
     requestGeneration.current += 1;
+    invalidateActiveStream();
     setLoadingConversation(false);
     setError("");
     setMessages([]);
@@ -54,17 +69,21 @@ function ChatPage() {
     if (window.location.pathname !== "/" || window.location.search) window.history.pushState(null, "", "/");
   }
 
-  function loadConversation(item: ConversationItem) {
+  const loadConversation = useCallback((item: ConversationItem) => {
+    invalidateActiveStream();
     const target = `/?conversation=${encodeURIComponent(item.id)}`;
     if (`${window.location.pathname}${window.location.search}` !== target) window.history.pushState(null, "", target);
-  }
+  }, [invalidateActiveStream]);
 
   useEffect(() => {
+    abortActiveStream();
     const generation = ++requestGeneration.current;
     let active = true;
     const load = async () => {
       await Promise.resolve();
       if (!active || requestGeneration.current !== generation) return;
+      setController(null);
+      setLoading(false);
       if (!requestedConversationId) {
         setConversationId(undefined);
         setMessages([]);
@@ -113,7 +132,7 @@ function ChatPage() {
     };
     void load();
     return () => { active = false; requestGeneration.current += 1; };
-  }, [requestedConversationId, queryIsAmbiguous]);
+  }, [requestedConversationId, queryIsAmbiguous, abortActiveStream]);
 
   async function removeHistory(id: string) {
     try { await deleteConversation(id); setConversations((items) => items.filter((item) => item.id !== id)); if (conversationId === id) { setConversationId(undefined); setMessages([]); } }
@@ -156,24 +175,33 @@ function ChatPage() {
 
   async function sendQuestion(text: string) {
     text = text.trim();
-    if (!text || loading) return;
+    if (!text || loading || activeStream.current) return;
 
     setMessages((items) => [...items, { role: "user", text }]);
     setQuestion("");
     setError("");
     setLoading(true);
     const abortController = new AbortController();
+    const streamIdentity = {
+      id: ++streamGeneration.current,
+      controller: abortController,
+      conversationId,
+    };
+    activeStream.current = streamIdentity;
     setController(abortController);
     setMessages((items) => [...items, { role: "assistant", text: "" }]);
     try {
       const response = await streamChat({ question: text, mode, top_k: 5, conversation_id: conversationId }, abortController.signal, (answer) => {
+        if (activeStream.current !== streamIdentity) return;
         setMessages((items) => items.map((item, index) => index === items.length - 1 ? { ...item, text: answer } : item));
       });
+      if (activeStream.current !== streamIdentity) return;
       setMessages((items) => items.map((item, index) => index === items.length - 1 ? { ...item, text: response.answer, response } : item));
       setConversationId(response.conversation_id);
       setRetryQuestion("");
       void listConversations().then(setConversations).catch(() => undefined);
     } catch (cause) {
+      if (activeStream.current !== streamIdentity) return;
       if (cause instanceof DOMException && cause.name === "AbortError") {
         setError("The response was cancelled.");
       } else {
@@ -181,8 +209,11 @@ function ChatPage() {
         setRetryQuestion(text);
       }
     } finally {
-      setLoading(false);
-      setController(null);
+      if (activeStream.current === streamIdentity) {
+        activeStream.current = null;
+        setLoading(false);
+        setController(null);
+      }
     }
   }
 
