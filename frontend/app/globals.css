@@ -47,3 +47,15 @@ body {
   outline: 2px solid var(--accent-soft);
   outline-offset: 2px;
 }
+
+.markdown-answer .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0 0.5rem;
+}
+
+.markdown-answer .katex-display > .katex {
+  display: inline-block;
+  min-width: max-content;
+}

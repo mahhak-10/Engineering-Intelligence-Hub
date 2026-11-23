@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import AppShell from "../components/app-shell";
+import MarkdownAnswer from "../components/markdown-answer";
 import { deleteConversation, fetchConversation, fetchSource, listConversations, renameConversation, streamChat } from "../lib/api";
 import type { ConversationItem } from "../lib/api";
 import type { ChatResponse, FullSource, RetrievalMode } from "../lib/api";
@@ -163,21 +164,6 @@ function ChatPage() {
     card?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
-  function renderAnswer(text: string, sources: ChatResponse["sources"], citations: ChatResponse["citations"]) {
-    const byIndex = new Map(sources.map((source, index) => [index + 1, source]));
-    const declaredCitations = new Set(citations);
-    return text.split(/(\[\d+\])/g).map((part, index) => {
-      const match = /^\[(\d+)\]$/.exec(part);
-      const citationIndex = match ? Number(match[1]) : undefined;
-      const source = citationIndex !== undefined && declaredCitations.has(citationIndex)
-        ? byIndex.get(citationIndex)
-        : undefined;
-      return source ? (
-        <button key={`${part}-${index}`} type="button" onClick={() => void openSource(source.id)} className="font-medium text-accent underline underline-offset-2 hover:text-accent-soft">{part}</button>
-      ) : <span key={`${part}-${index}`}>{part}</span>;
-    });
-  }
-
   async function sendQuestion(text: string) {
     text = text.trim();
     if (!text || loading || activeStream.current) return;
@@ -294,7 +280,9 @@ function ChatPage() {
           <article key={`${message.role}-${index}`} className={message.role === "user" ? "ml-auto max-w-[90%] rounded-2xl bg-accent px-4 py-3 text-app-bg" : "max-w-full rounded-2xl border border-border bg-surface px-4 py-3"}>
             <p className={`mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] ${message.role === "user" ? "text-app-bg/70" : "text-accent"}`}>{message.role === "user" ? "You" : "Engineering Hub"}</p>
             {message.role === "assistant" && <p className="mb-2 text-xs text-text-secondary">Retrieval mode: {message.response?.config.mode ?? "Historical mode unavailable"}</p>}
-            <p className="whitespace-pre-wrap text-sm leading-6">{message.response ? renderAnswer(message.text, message.response.sources, message.response.citations) : message.text}</p>
+            {message.response
+              ? <MarkdownAnswer answer={message.text} sources={message.response.sources} citations={message.response.citations} onCitationClick={(sourceId) => void openSource(sourceId)} />
+              : <p className="whitespace-pre-wrap text-sm leading-6">{message.text}</p>}
             {message.incomplete && <p role="status" className="mt-3 rounded-lg border border-amber-700/50 bg-amber-950/40 px-3 py-2 text-sm text-amber-200">Response incomplete — generation was {message.incomplete === "cancelled" ? "cancelled" : "interrupted"}.</p>}
             {message.response?.insufficient_evidence && (
               <p className="mt-3 rounded-lg border border-amber-700/50 bg-amber-950/40 px-3 py-2 text-sm font-medium text-amber-200">No sufficient evidence was found in the retrieved sources.</p>
