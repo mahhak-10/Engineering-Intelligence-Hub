@@ -11,6 +11,13 @@ from pathlib import Path
 
 import tiktoken
 
+from evaluation.staging import (
+    add_staging_argument,
+    configure_staging_database,
+    require_hard_provider_budgets,
+    validate_answer_provider_config,
+)
+
 from backend.chat import OpenAICompatibleClient, build_prompt, generate_answer, prepare_context
 from backend.db import get_connection
 from backend.embedding_client import EmbeddingClient
@@ -68,8 +75,16 @@ def main():
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--output", type=Path, default=ROOT / "evaluation" / "results" / "answer_eval.json")
     parser.add_argument("--csv", type=Path, default=ROOT / "evaluation" / "results" / "human_review_15.csv")
+    add_staging_argument(parser)
     args = parser.parse_args()
     commit = require_clean_tree(ROOT)
+    questions = json.loads((ROOT / "evaluation" / "questions.json").read_text(encoding="utf-8"))
+    if args.staging:
+        configure_staging_database()
+        provider_readiness = validate_answer_provider_config(
+            os.environ, len(questions)
+        )
+        require_hard_provider_budgets(provider_readiness)
     judge_model = os.getenv("JUDGE_MODEL")
     answer_model = os.getenv("LLM_MODEL", "gpt-4o-mini")
     if not judge_model: raise RuntimeError("JUDGE_MODEL must name the configured judge model")
@@ -79,7 +94,6 @@ def main():
     judge_out_price = float(os.environ["EVAL_JUDGE_OUTPUT_PRICE_PER_1K"])
     answer_client = OpenAICompatibleClient(); judge_client = OpenAICompatibleClient(); judge_client.model_name = judge_model
     embedding = EmbeddingClient(); encoding = tiktoken.get_encoding("cl100k_base")
-    questions = json.loads((ROOT / "evaluation" / "questions.json").read_text(encoding="utf-8"))
     answers = []; latencies = []; run_started = time.perf_counter()
     try:
         db = get_connection(); cur = db.cursor()

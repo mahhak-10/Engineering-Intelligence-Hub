@@ -13,6 +13,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from evaluation.staging import (
+    add_staging_argument,
+    configure_staging_database,
+)
+
 from backend.embedding_client import EmbeddingClient
 from backend.retrieval import search_chunks
 import backend.retrieval as retrieval
@@ -450,9 +455,12 @@ def main():
     parser.add_argument("--run-label", default="")
     parser.add_argument("--hybrid-label")
     parser.add_argument("--chunk-config", type=Path)
+    add_staging_argument(parser)
 
     args = parser.parse_args()
     require_clean_tree(ROOT)
+    if args.staging:
+        configure_staging_database()
     mode = args.mode
     if args.top_k < 1:
         raise ValueError("top_k must be positive")

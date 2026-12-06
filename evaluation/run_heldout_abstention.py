@@ -9,6 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from evaluation.staging import (
+    add_staging_argument,
+    configure_staging_database,
+    require_provider_budget_controls,
+    validate_llm_provider_config,
+)
+
 from backend.embedding_client import EmbeddingClient
 from backend.main import ABSTENTION_THRESHOLDS
 from backend.chat import OpenAICompatibleClient, generate_answer, guarded_answer, prepare_context
@@ -27,11 +34,17 @@ def main():
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--questions-file", type=Path, default=DATA)
     parser.add_argument("--include-model", action="store_true")
+    add_staging_argument(parser)
     args = parser.parse_args()
     require_clean_tree(ROOT)
     data_path = args.questions_file
     question_doc = json.loads(data_path.read_text(encoding="utf-8"))
     questions = question_doc["questions"]
+    if args.staging:
+        configure_staging_database()
+        if args.include_model:
+            validate_llm_provider_config(os.environ)
+            require_provider_budget_controls(4 * len(questions))
     answerable_count = sum(q["answerable"] for q in questions)
     unanswerable_count = len(questions) - answerable_count
     if unanswerable_count < 12:

@@ -11,6 +11,11 @@ import uuid
 from pathlib import Path
 from datetime import datetime, timezone
 
+from evaluation.staging import (
+    add_staging_argument,
+    configure_staging_database,
+)
+
 from backend.db import get_connection
 from backend.ingest.token_utils import count_tokens
 from scripts import build_chunks, reindex
@@ -445,7 +450,10 @@ def main():
     parser.add_argument("--validate-corpus-sha256")
     parser.add_argument("--validate-corrections-sha256")
     parser.add_argument("--validate-embedding-model")
+    add_staging_argument(parser)
     args = parser.parse_args()
+    if args.staging and (args.run or args.cleanup_schema):
+        configure_staging_database()
     if args.validate_report:
         if not all((args.validate_mode, args.validate_label, args.validate_commit)) or args.validate_source_cap is None:
             parser.error("--validate-report requires --validate-mode, --validate-label, --validate-commit, and --validate-source-cap")

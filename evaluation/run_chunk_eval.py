@@ -8,6 +8,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from evaluation.staging import (
+    add_staging_argument,
+    configure_staging_database,
+)
+
 from backend.embedding_client import EmbeddingClient
 from backend.retrieval import search_chunks
 
@@ -82,7 +87,10 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--collect-all-answerable", action="store_true")
     parser.add_argument("--candidate-file", type=Path)
+    add_staging_argument(parser)
     args = parser.parse_args()
+    if args.staging:
+        configure_staging_database()
 
     judgments_doc = None
     if not args.collect_all_answerable:

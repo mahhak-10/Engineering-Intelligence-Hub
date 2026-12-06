@@ -1,0 +1,604 @@
+import os
+import sys
+
+import pytest
+
+from evaluation.staging import (
+    StagingConfigurationError,
+    StagingPreflightError,
+    require_hard_provider_budgets,
+    resolve_staging_database,
+    run_read_only_preflight,
+    validate_answer_provider_config,
+    verify_database_identity,
+)
+
+
+PROJECT_REF = "mwkbmmtispqsqykfajiq"
+PASSWORD = "synthetic%21password"
+DIRECT_URL = (
+    f"postgresql://postgres:{PASSWORD}@db.{PROJECT_REF}.supabase.co:5432/postgres"
+)
+POOLER_URL = (
+    f"postgresql://postgres.{PROJECT_REF}:{PASSWORD}"
+    "@aws-0-us-east-1.pooler.supabase.com:5432/postgres"
+)
+
+
+def test_accepts_authorized_direct_and_session_pooler_formats():
+    direct = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    verified_direct = resolve_staging_database(
+        {
+            "EIH_STAGING_DATABASE_URL": DIRECT_URL + "?sslmode=verify-full"
+        }
+    )
+    pooler = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+
+    assert direct.endpoint_kind == "direct"
+    assert verified_direct.endpoint_kind == "direct"
+    assert direct.host == f"db.{PROJECT_REF}.supabase.co"
+    assert pooler.endpoint_kind == "session_pooler"
+    assert pooler.username == f"postgres.{PROJECT_REF}"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://postgres:pw@db.wrong-project.supabase.co:5432/postgres",
+        f"postgresql://postgres.wrong-project:{PASSWORD}@aws-0-us-east-1.pooler.supabase.com:5432/postgres",
+        f"postgresql://postgres:{PASSWORD}@pooler.supabase.com:5432/postgres",
+        f"postgresql://postgres:{PASSWORD}@attacker.example.com:5432/postgres",
+        f"postgresql://postgres:{PASSWORD}@aws-0-us-east-1.pooler.supabase.com:6543/postgres",
+        f"postgresql://postgres:{PASSWORD}@db.{PROJECT_REF}.supabase.co:5432/other",
+        f"postgresql://postgres:{PASSWORD}@db.{PROJECT_REF}.supabase.co:5432/postgres?sslmode=require",
+        f"postgresql://postgres:{PASSWORD}@db.{PROJECT_REF}.supabase.co:5432/postgres?sslmode=disable",
+        f"postgresql://postgres:{PASSWORD}@db.{PROJECT_REF}.supabase.co:5432/postgres#fragment",
+    ],
+)
+def test_rejects_wrong_or_ambiguous_staging_database_urls(url):
+    with pytest.raises(StagingConfigurationError):
+        resolve_staging_database({"EIH_STAGING_DATABASE_URL": url})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "not-a-url",
+        f"postgresql://postgres@db.{PROJECT_REF}.supabase.co:5432/postgres",
+        f"postgresql://postgres:pw@db.{PROJECT_REF}.supabase.co:5432/postgres:5433",
+        f"postgresql://postgres:pw@db.{PROJECT_REF}.supabase.co/postgres",
+        f"postgresql://postgres:pw@db.{PROJECT_REF}.supabase.co:invalid/postgres",
+        f"postgresql://postgres:bad%GZ@db.{PROJECT_REF}.supabase.co:5432/postgres",
+    ],
+)
+def test_rejects_malformed_database_urls(url):
+    with pytest.raises(StagingConfigurationError):
+        resolve_staging_database({"EIH_STAGING_DATABASE_URL": url})
+
+
+def test_requires_dedicated_target_and_rejects_conflicting_overrides():
+    with pytest.raises(StagingConfigurationError, match="EIH_STAGING_DATABASE_URL"):
+        resolve_staging_database({})
+
+    with pytest.raises(StagingConfigurationError, match="(?i)conflicting"):
+        resolve_staging_database(
+            {
+                "EIH_STAGING_DATABASE_URL": DIRECT_URL,
+                "DATABASE_URL": "postgresql://postgres:other@db.prod.supabase.co/postgres",
+            }
+        )
+
+    with pytest.raises(StagingConfigurationError, match="override"):
+        resolve_staging_database(
+            {
+                "EIH_STAGING_DATABASE_URL": DIRECT_URL,
+                "PGHOST": "db.prod.supabase.co",
+            }
+        )
+
+
+def test_connection_error_never_echoes_database_credentials():
+    with pytest.raises(StagingConfigurationError) as error:
+        resolve_staging_database(
+            {"EIH_STAGING_DATABASE_URL": "postgresql://postgres:top-secret@evil.invalid/postgres"}
+        )
+    assert "top-secret" not in str(error.value)
+    assert "postgresql://" not in str(error.value)
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    assert PASSWORD not in repr(target)
+
+
+def test_provider_readiness_checks_models_prices_and_exposes_uncapped_request_bounds():
+    env = {
+        "LLM_API_KEY": "synthetic-key",
+        "LLM_BASE_URL": "https://provider.example/v1",
+        "LLM_MODEL": "answer-model",
+        "JUDGE_MODEL": "judge-model",
+        "EVAL_ANSWER_INPUT_PRICE_PER_1K": "0.1",
+        "EVAL_ANSWER_OUTPUT_PRICE_PER_1K": "0.2",
+        "EVAL_JUDGE_INPUT_PRICE_PER_1K": "0.3",
+        "EVAL_JUDGE_OUTPUT_PRICE_PER_1K": "0.4",
+    }
+
+    readiness = validate_answer_provider_config(env, question_count=3)
+
+    assert readiness.answer_model == "answer-model"
+    assert readiness.judge_model == "judge-model"
+    assert readiness.max_answer_requests == 12
+    assert readiness.max_judge_requests == 12
+    assert readiness.hard_request_limit is False
+    with pytest.raises(StagingConfigurationError, match="no enforced"):
+        require_hard_provider_budgets(readiness)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"JUDGE_MODEL": ""},
+        {"LLM_API_KEY": "", "OPENAI_API_KEY": ""},
+        {"LLM_BASE_URL": "http://provider.example/v1"},
+        {"EVAL_ANSWER_INPUT_PRICE_PER_1K": "nan"},
+        {"EVAL_JUDGE_OUTPUT_PRICE_PER_1K": "-0.01"},
+        {"EVAL_JUDGE_INPUT_PRICE_PER_1K": "not-a-number"},
+    ],
+)
+def test_provider_readiness_rejects_missing_or_invalid_configuration(updates):
+    env = {
+        "LLM_API_KEY": "synthetic-key",
+        "LLM_BASE_URL": "https://provider.example/v1",
+        "LLM_MODEL": "answer-model",
+        "JUDGE_MODEL": "judge-model",
+        "EVAL_ANSWER_INPUT_PRICE_PER_1K": "0.1",
+        "EVAL_ANSWER_OUTPUT_PRICE_PER_1K": "0.2",
+        "EVAL_JUDGE_INPUT_PRICE_PER_1K": "0.3",
+        "EVAL_JUDGE_OUTPUT_PRICE_PER_1K": "0.4",
+    }
+    env.update(updates)
+    with pytest.raises(StagingConfigurationError):
+        validate_answer_provider_config(env, question_count=1)
+
+
+def test_authenticated_tls_identity_must_match_validated_endpoint():
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+
+    verify_database_identity(
+        target,
+        database="postgres",
+        session_user="postgres",
+        current_user="postgres",
+        ssl_enabled=True,
+    )
+
+    with pytest.raises(StagingPreflightError):
+        verify_database_identity(
+            target,
+            database="postgres",
+            session_user="other",
+            current_user="other",
+            ssl_enabled=True,
+        )
+    with pytest.raises(StagingPreflightError):
+        verify_database_identity(
+            target,
+            database="postgres",
+            session_user="postgres",
+            current_user="postgres",
+            ssl_enabled=False,
+        )
+
+    pooler = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    verify_database_identity(
+        pooler,
+        database="postgres",
+        session_user=f"postgres.{PROJECT_REF}",
+        current_user=f"postgres.{PROJECT_REF}",
+        ssl_enabled=True,
+    )
+    with pytest.raises(StagingPreflightError):
+        verify_database_identity(
+            pooler,
+            database="postgres",
+            session_user="postgres",
+            current_user="postgres",
+            ssl_enabled=True,
+        )
+
+
+class FakeCursor:
+    def __init__(
+        self,
+        rows,
+        identity=("postgres", "postgres", "postgres"),
+        tls=(True, "TLSv1.3", "TLS_AES_256_GCM_SHA384"),
+    ):
+        self.rows = rows
+        self.identity = identity
+        self.tls = tls
+        self.executed = []
+        self.current = None
+
+    def execute(self, query, parameters=None):
+        self.executed.append(query)
+        if query == "BEGIN READ ONLY":
+            self.current = None
+        elif query == "SHOW transaction_read_only":
+            self.current = ("on",)
+        elif "current_database()" in query:
+            self.current = self.identity
+        elif "pg_stat_ssl" in query:
+            self.current = self.tls
+        elif "information_schema.columns" in query:
+            self.current = self.rows[query]
+        else:
+            self.current = self.rows[query]
+
+    def fetchone(self):
+        return self.current
+
+    def fetchall(self):
+        return self.current
+
+    def close(self):
+        pass
+
+
+class FakeConnection:
+    def __init__(self, rows, identity=None, tls=None):
+        cursor_options = {}
+        if identity is not None:
+            cursor_options["identity"] = identity
+        if tls is not None:
+            cursor_options["tls"] = tls
+        self.cursor_instance = FakeCursor(rows, **cursor_options)
+        self.autocommit = False
+        self.committed = False
+        self.rolled_back = False
+        self.closed = False
+
+    def cursor(self):
+        return self.cursor_instance
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def close(self):
+        self.closed = True
+
+
+def _preflight_rows():
+    return {
+        "SELECT to_regclass('public.documents'), to_regclass('public.chunks'), "
+        "to_regclass('public.eval_runs')": (
+            "public.documents",
+            "public.chunks",
+            "public.eval_runs",
+        ),
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND ("
+        "(table_name = 'documents' AND column_name IN "
+        "('source_path', 'repo', 'doc_type')) OR "
+        "(table_name = 'chunks' AND column_name IN "
+        "('chunk_id', 'source_path', 'repo', 'doc_type', 'text', 'embedding')) OR "
+        "(table_name = 'eval_runs' AND column_name IN "
+        "('git_commit', 'mode', 'config', 'metrics', 'per_question'))"
+        ")": [
+            ("documents", column)
+            for column in ("source_path", "repo", "doc_type")
+        ] + [
+            ("chunks", column)
+            for column in ("chunk_id", "source_path", "repo", "doc_type", "text", "embedding")
+        ] + [
+            ("eval_runs", column)
+            for column in ("git_commit", "mode", "config", "metrics", "per_question")
+        ],
+        "SELECT extversion FROM pg_extension WHERE extname = 'vector'": ("0.8.0",),
+        "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+        "WHERE a.attrelid = 'public.chunks'::regclass AND a.attname = 'embedding' "
+        "AND NOT a.attisdropped": ("vector(384)",),
+        "SELECT count(*) FROM public.documents": (2,),
+        "SELECT count(*) FROM public.chunks": (3,),
+        "SELECT count(*) FROM public.chunks WHERE embedding IS NULL": (0,),
+        "SELECT repo, doc_type, count(*) FROM public.documents "
+        "GROUP BY repo, doc_type ORDER BY repo, doc_type": [
+            ("repo-a", "md", 2)
+        ],
+        "SELECT repo, doc_type, count(*) FROM public.chunks "
+        "GROUP BY repo, doc_type ORDER BY repo, doc_type": [
+            ("repo-a", "md", 3)
+        ],
+        "SELECT source_path FROM public.documents ORDER BY source_path": [
+            ("docs/known.md",)
+        ],
+    }
+
+
+def test_read_only_preflight_checks_schema_corpus_and_rolls_back(monkeypatch):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    connection = FakeConnection(_preflight_rows())
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+
+    report = run_read_only_preflight(
+        target,
+        [{"expected_sources": ["docs/known.md"]}],
+        connection_factory=lambda: connection,
+    )
+
+    assert report["ready"] is True
+    assert report["document_count"] == 2
+    assert report["chunk_count"] == 3
+    assert report["missing_embedding_count"] == 0
+    assert report["missing_expected_sources"] == []
+    assert connection.rolled_back is True
+    assert connection.committed is False
+    assert all(
+        query == "BEGIN READ ONLY"
+        or query.startswith(("SHOW ", "SELECT "))
+        for query in connection.cursor_instance.executed
+    )
+
+
+def test_read_only_preflight_stops_for_missing_schema_or_corpus_coverage(monkeypatch):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+    missing_schema_rows = _preflight_rows()
+    missing_schema_rows[
+        "SELECT to_regclass('public.documents'), to_regclass('public.chunks'), "
+        "to_regclass('public.eval_runs')"
+    ] = (None, "public.chunks", "public.eval_runs")
+    connection = FakeConnection(missing_schema_rows)
+
+    with pytest.raises(StagingPreflightError, match="schema table"):
+        run_read_only_preflight(
+            target,
+            [{"expected_sources": ["docs/known.md"]}],
+            connection_factory=lambda: connection,
+        )
+    assert connection.rolled_back is True
+    assert connection.committed is False
+    assert len(connection.cursor_instance.executed) == 5
+
+    connection = FakeConnection(_preflight_rows())
+    with pytest.raises(StagingPreflightError, match="coverage"):
+        run_read_only_preflight(
+            target,
+            [{"expected_sources": ["docs/missing.md"]}],
+            connection_factory=lambda: connection,
+        )
+    assert connection.rolled_back is True
+    assert connection.committed is False
+
+
+def test_read_only_preflight_stops_before_schema_checks_on_identity_failure(monkeypatch):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+    connection = FakeConnection(
+        _preflight_rows(), identity=("postgres", "production", "production")
+    )
+
+    with pytest.raises(StagingPreflightError, match="role"):
+        run_read_only_preflight(
+            target,
+            [{"expected_sources": ["docs/known.md"]}],
+            connection_factory=lambda: connection,
+        )
+    assert connection.rolled_back is True
+    assert connection.committed is False
+    assert not any("to_regclass" in query for query in connection.cursor_instance.executed)
+
+
+def test_read_only_preflight_rejects_missing_required_table_columns(monkeypatch):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+    rows = _preflight_rows()
+    columns_query = next(
+        query for query in rows if "information_schema.columns" in query
+    )
+    rows[columns_query] = [
+        row for row in rows[columns_query] if row != ("eval_runs", "metrics")
+    ]
+    connection = FakeConnection(rows)
+
+    with pytest.raises(StagingPreflightError, match="public.eval_runs.metrics"):
+        run_read_only_preflight(
+            target,
+            [{"expected_sources": ["docs/known.md"]}],
+            connection_factory=lambda: connection,
+        )
+    assert connection.rolled_back is True
+    assert connection.committed is False
+
+
+@pytest.mark.parametrize(
+    "query,value,message",
+    [
+        (
+            "SELECT extversion FROM pg_extension WHERE extname = 'vector'",
+            None,
+            "vector extension",
+        ),
+        (
+            "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+            "WHERE a.attrelid = 'public.chunks'::regclass AND a.attname = 'embedding' "
+            "AND NOT a.attisdropped",
+            ("vector(768)",),
+            "embedding column",
+        ),
+        (
+            "SELECT count(*) FROM public.chunks WHERE embedding IS NULL",
+            (1,),
+            "without embeddings",
+        ),
+    ],
+)
+def test_read_only_preflight_rejects_missing_vector_readiness(
+    monkeypatch, query, value, message
+):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+    rows = _preflight_rows()
+    rows[query] = value
+    connection = FakeConnection(rows)
+
+    with pytest.raises(StagingPreflightError, match=message):
+        run_read_only_preflight(
+            target,
+            [{"expected_sources": ["docs/known.md"]}],
+            connection_factory=lambda: connection,
+        )
+    assert connection.rolled_back is True
+    assert connection.committed is False
+
+
+def test_invalid_database_configuration_makes_zero_driver_calls(monkeypatch):
+    import backend.db as db
+
+    calls = []
+    monkeypatch.setattr(db.pg8000.dbapi, "connect", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setenv("EIH_STAGING_MODE", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", "postgresql://bad")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://bad")
+
+    with pytest.raises(StagingConfigurationError):
+        db._create_connection()
+    assert calls == []
+
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+    monkeypatch.delenv("EIH_STAGING_DATABASE_URL")
+    with pytest.raises(StagingConfigurationError):
+        db._create_connection()
+    assert calls == []
+
+
+def test_staging_driver_uses_validated_target_with_full_tls(monkeypatch, tmp_path):
+    import backend.db as db
+
+    calls = []
+
+    class Context:
+        pass
+
+    context = Context()
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_text("synthetic CA fixture")
+    monkeypatch.setattr(db, "CA_CERT", ca_file)
+    monkeypatch.setattr(db.ssl, "create_default_context", lambda cafile: context)
+    monkeypatch.setattr(
+        db.pg8000.dbapi, "connect", lambda **kwargs: calls.append(kwargs) or object()
+    )
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_MODE", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+
+    db.get_connection()
+
+    assert len(calls) == 1
+    assert calls[0]["host"] == f"db.{PROJECT_REF}.supabase.co"
+    assert calls[0]["user"] == "postgres"
+    assert calls[0]["password"] == "synthetic!password"
+    assert calls[0]["port"] == 5432
+    assert calls[0]["database"] == "postgres"
+    assert calls[0]["ssl_context"] is context
+    assert context.check_hostname is True
+    assert context.verify_mode == db.ssl.CERT_REQUIRED
+    assert context.minimum_version == db.ssl.TLSVersion.TLSv1_2
+
+    def fail_connect(**kwargs):
+        raise RuntimeError("postgresql://user:secret@host/database")
+
+    monkeypatch.setattr(db.pg8000.dbapi, "connect", fail_connect)
+    with pytest.raises(RuntimeError, match="Staging database connection failed") as error:
+        db.get_connection()
+    assert "secret" not in str(error.value)
+    assert "postgresql://" not in str(error.value)
+
+
+def test_staging_mode_bootstrap_disables_dotenv_before_backend_import(monkeypatch):
+    from evaluation.staging import bootstrap_staging_cli
+
+    monkeypatch.setattr(sys, "argv", ["run_answer_eval.py", "--staging"])
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "0")
+
+    assert bootstrap_staging_cli() is True
+    assert os.environ["PYTHON_DOTENV_DISABLED"] == "1"
+
+
+def test_staging_preflight_honors_clean_tree_guard_before_database(monkeypatch):
+    import evaluation.provenance as provenance
+    import evaluation.staging as staging
+
+    calls = []
+
+    def reject_dirty_tree(root):
+        raise RuntimeError("dirty worktree")
+
+    monkeypatch.setattr(provenance, "require_clean_tree", reject_dirty_tree)
+    monkeypatch.setattr(staging, "configure_staging_database", lambda: calls.append("db"))
+
+    with pytest.raises(RuntimeError, match="dirty worktree"):
+        staging.staging_preflight_main()
+    assert calls == []
+
+
+def test_answer_runner_rejects_staging_before_clients_or_database(monkeypatch):
+    import evaluation.run_answer_eval as runner
+
+    calls = []
+
+    class Client:
+        def __init__(self):
+            calls.append("provider")
+
+    def reject_staging_target():
+        raise StagingConfigurationError("synthetic target rejected")
+
+    monkeypatch.setattr(sys, "argv", ["run_answer_eval.py", "--staging"])
+    monkeypatch.setattr(runner, "require_clean_tree", lambda root: "synthetic-commit")
+    monkeypatch.setattr(runner, "configure_staging_database", reject_staging_target)
+    monkeypatch.setattr(runner, "OpenAICompatibleClient", Client)
+    monkeypatch.setattr(runner, "get_connection", lambda: calls.append("database"))
+
+    with pytest.raises(StagingConfigurationError, match="synthetic target rejected"):
+        runner.main()
+    assert calls == []
+
+
+def test_answer_runner_blocks_missing_budgets_before_clients_or_database(monkeypatch):
+    import evaluation.run_answer_eval as runner
+    from evaluation.staging import ProviderReadiness
+
+    calls = []
+
+    class Client:
+        def __init__(self):
+            calls.append("provider")
+
+    monkeypatch.setattr(sys, "argv", ["run_answer_eval.py", "--staging"])
+    monkeypatch.setattr(runner, "require_clean_tree", lambda root: "synthetic-commit")
+    monkeypatch.setattr(runner, "configure_staging_database", lambda: None)
+    monkeypatch.setattr(
+        runner,
+        "validate_answer_provider_config",
+        lambda env, count: ProviderReadiness(
+            "answer", "judge", count * 4, count * 4
+        ),
+    )
+    monkeypatch.setattr(runner, "OpenAICompatibleClient", Client)
+    monkeypatch.setattr(runner, "get_connection", lambda: calls.append("database"))
+
+    with pytest.raises(StagingConfigurationError, match="no enforced"):
+        runner.main()
+    assert calls == []

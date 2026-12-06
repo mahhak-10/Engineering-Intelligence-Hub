@@ -1,6 +1,11 @@
-param([switch]$SkipUnitTests)
+param([switch]$SkipUnitTests, [switch]$Staging)
 
 $ErrorActionPreference = 'Continue'
+$previousDotenvDisabled = $env:PYTHON_DOTENV_DISABLED
+$previousStagingMode = $env:EIH_STAGING_MODE
+if ($Staging) {
+    $env:PYTHON_DOTENV_DISABLED = '1'
+}
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $repoRoot '.venv310\Scripts\python.exe'
 $wrapper = Join-Path $repoRoot 'scripts\run_with_timeout.py'
@@ -15,7 +20,7 @@ $status = [ordered]@{
     working_tree_status = $null; dependency_preflight = 'not_run'
     backend_unit_tests = 'not_run'; frontend_typescript = 'not_run'
     frontend_lint = 'not_run'; frontend_playwright = 'not_run'
-    database_preflight = 'not_run'; retrieval_evaluation = 'not_run'
+    staging_target_preflight = 'not_run'; database_preflight = 'not_run'; retrieval_evaluation = 'not_run'
     ablation = 'not_run'; output_paths = [ordered]@{ run_directory = $runDir; status = $statusPath }
     failure_reason = $null
 }
@@ -140,20 +145,46 @@ try {
         throw 'Dirty working tree: evaluation requires a clean committed tree. No automatic commit or stash was attempted.'
     }
 
+    if ($Staging) {
+        $stagingPreflight = Invoke-Recorded -Field staging_target_preflight -Exe $python -Arguments @('-m','evaluation.staging_preflight') -TimeoutSeconds 60
+        if ($stagingPreflight.exit_code -ne 0) {
+            $status.database_preflight = 'skipped_staging_target_preflight_failed'
+            $status.retrieval_evaluation = 'skipped_staging_target_preflight_failed'
+            $status.ablation = 'skipped_staging_target_preflight_failed'
+            Save-Status
+            throw 'Read-only staging target preflight failed; database evaluation was not started.'
+        }
+    }
+
     $dbScript = @'
+import os
+staging = os.environ.get('EIH_STAGING_MODE') == '1'
+if staging:
+    from evaluation.staging import configure_staging_database
+    configure_staging_database()
 from backend.db import get_connection
 conn = get_connection(); cur = conn.cursor()
 try:
+    if staging: cur.execute('BEGIN READ ONLY')
     cur.execute('select 1'); print('select_1=', cur.fetchone()[0])
     cur.execute('select count(*) from public.chunks'); chunks = int(cur.fetchone()[0])
     cur.execute('select count(*) from public.chunks_backup_20261106'); backup = int(cur.fetchone()[0])
     print('public.chunks=', chunks); print('public.chunks_backup_20261106=', backup)
     if chunks != 641 or backup != 641: raise SystemExit('Expected both protected chunk tables to contain 641 rows')
-finally: cur.close(); conn.close()
+finally:
+    cur.close()
+    if staging: conn.rollback()
+    conn.close()
 '@
     $dbScriptPath = Join-Path $runDir 'database_preflight.py'
     Set-Content -LiteralPath $dbScriptPath -Value $dbScript -Encoding utf8
-    $db = Invoke-Recorded -Field database_preflight -Exe $python -Arguments @($dbScriptPath) -TimeoutSeconds 30
+    if ($Staging) { $env:EIH_STAGING_MODE = '1' }
+    try {
+        $db = Invoke-Recorded -Field database_preflight -Exe $python -Arguments @($dbScriptPath) -TimeoutSeconds 30
+    } finally {
+        if ($null -eq $previousStagingMode) { Remove-Item Env:EIH_STAGING_MODE -ErrorAction SilentlyContinue }
+        else { $env:EIH_STAGING_MODE = $previousStagingMode }
+    }
     if ($db.exit_code -ne 0) {
         $status.retrieval_evaluation = 'skipped_database_preflight_failed'
         $status.ablation = 'skipped_database_preflight_failed'
@@ -182,6 +213,7 @@ finally: cur.close(); conn.close()
         $mode = [string]$entry.Mode
         $outDir = Join-Path $runDir "evals\$label"
         $arguments = @('-m','evaluation.run_eval','--mode',$mode,'--top-k','10','--max-chunks-per-source','2','--corrections','evaluation/corrections_v0.1.json','--output-dir',$outDir,'--run-label',$label)
+        if ($Staging) { $arguments += '--staging' }
         $hybridLabel = ''
         if ($mode -eq 'hybrid') {
             $hybridLabel = $label
@@ -220,6 +252,7 @@ finally: cur.close(); conn.close()
     $selection = Get-Content (Join-Path $runDir 'summary.json') -Raw | ConvertFrom-Json
     $status.ablation = 'running'; Save-Status
     $ablationArgs = @('-m','evaluation.run_ablation','--best-mode',$selection.ablation_selection.mode,'--best-keyword-mode',$selection.ablation_selection.best_keyword_mode,'--hybrid-keyword-mode',$selection.ablation_selection.hybrid_keyword_mode,'--run')
+    if ($Staging) { $ablationArgs += '--staging' }
     $ablationResult = Invoke-CommandBounded -Exe $python -Arguments $ablationArgs -TimeoutSeconds 43200
     $invocationLine = $ablationResult.output | Where-Object { $_ -match '^Invocation record:' } | Select-Object -Last 1
     if ($invocationLine) { $status.output_paths.ablation_invocation = $invocationLine -replace '^Invocation record:\s*','' }
@@ -239,6 +272,12 @@ finally: cur.close(); conn.close()
     Write-Host "Phase 1 stopped: $($status.failure_reason)"
 } finally {
     try { Save-Status } catch { Write-Host "Unable to write status report: $($_.Exception.Message)" }
+    if ($Staging) {
+        if ($null -eq $previousDotenvDisabled) { Remove-Item Env:PYTHON_DOTENV_DISABLED -ErrorAction SilentlyContinue }
+        else { $env:PYTHON_DOTENV_DISABLED = $previousDotenvDisabled }
+        if ($null -eq $previousStagingMode) { Remove-Item Env:EIH_STAGING_MODE -ErrorAction SilentlyContinue }
+        else { $env:EIH_STAGING_MODE = $previousStagingMode }
+    }
     Write-Host "Phase 1 status report: $statusPath"
 }
 if ($status.failure_reason) { exit 20 }

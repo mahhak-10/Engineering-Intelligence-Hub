@@ -31,3 +31,69 @@ Progress files are named with a SHA-256-derived identity over mode, source cap, 
 The 18 variants cover chunk size (300/500/800), overlap (0/50/100), header prefix (on/off), top-k (3/5/8), per-source cap (none/1/2), plus vector 500/no-header, keyword-only, hybrid and hybrid-with-header comparisons. An existing deterministic `abl_<hash>` schema is never overwritten. Schema identity includes the built corpus fingerprint. Each new schema stores a small identity row alongside its chunks; reuse verifies that row, the actual chunk count, and the ordered chunk IDs/content hashes before checking the report. If the completed report exactly matches commit, config, schema, embedding model, corrections, question fingerprint and corpus fingerprint, the saved report is reused without another `public.eval_runs` insert. Otherwise the harness refuses the collision and leaves the schema intact; inspect its invocation record and report before deciding whether to recover or clean it. Per invocation, `evaluation/results/ablations/<run-id>/invocation.json` records completed variants, schemas created, and failure details. `evaluation/summaries/ablation_runs.jsonl` receives one row immediately after each completed variant, so earlier metrics survive a later failure. Reports are loaded from an exact expected filename in a unique invocation directory; `.progress.json` files are not candidates. A report must contain all 45 questions and match the commit, mode, label, schema, top-k, source cap, hybrid leg and available fingerprints before the `public.eval_runs` INSERT occurs.
 
 Automated tests cover checkpoint validation, report validation/selection, schema name safety, schema collision detection, and write ordering using mocks. They do not connect to Supabase, prove provider behavior, run live retrieval metrics, execute full ablations, or validate deployment configuration. E2E browser tests mock the API and do not exercise a live LLM.
+
+## Staging target guard and read-only preflight
+
+Live evaluation entrypoints accept `--staging`. Before creating a database
+connection or provider client, this mode disables dotenv loading and requires
+`EIH_STAGING_DATABASE_URL` to identify the authorized project
+`mwkbmmtispqsqykfajiq`. A conflicting `DATABASE_URL` or PostgreSQL connection
+override is rejected. The driver revalidates the exact URL it consumes, bypasses
+the application connection pool in staging mode, and requires certificate and
+hostname verification with the repository Supabase CA certificate.
+
+Supported URL shapes are the Supabase direct endpoint
+`postgresql://postgres:<encoded-password>@db.<project-ref>.supabase.co:5432/postgres`
+and shared session pooler
+`postgresql://postgres.<project-ref>:<encoded-password>@aws-<index>-<region>.pooler.supabase.com:5432/postgres`.
+For session mode, copy the exact pooler host from Supabase; the generic pooler
+host does not identify a project. Only the exact authorized project reference
+in the direct hostname or the pooler username is accepted. Transaction-pooler
+and custom-role formats are unsupported. URL validation is a configuration
+gate, not proof of the database reached.
+
+Run `python -m evaluation.staging_preflight` from a clean committed tree after
+setting the staging URL in the process environment. The command performs
+`BEGIN READ ONLY`, requires an authenticated TLS session and matching database
+and role identity, then checks required tables, the vector extension, the
+384-dimensional embedding column, document/chunk counts, missing embeddings,
+benchmark expected-source coverage, and repository/document-type distributions.
+It always rolls back and never writes evaluation rows or modifies the database.
+Direct endpoints additionally have a project-specific TLS hostname; session
+pooler verification requires the authenticated role to expose the project-
+qualified username. If PostgreSQL does not expose that identity, preflight
+fails closed. PostgreSQL does not return an independently verifiable Supabase
+project reference, so even successful endpoint/TLS/role checks are evidence,
+not an absolute project-identity attestation. Do not proceed if independent
+staging identity remains uncertain.
+
+The PowerShell orchestration script accepts `-Staging`; it runs this preflight
+before its existing read-only row-count check and propagates `--staging` to
+retrieval and ablation child processes. Without that switch, its existing
+non-staging behavior is unchanged.
+
+For manual setup, use the Dashboard's **Connect** dialog and set the copied
+connection URL as `EIH_STAGING_DATABASE_URL` in the evaluation process
+environment (URL-encode reserved password characters). Also set
+`PYTHON_DOTENV_DISABLED=1`; do not place the URL in a repository `.env` file,
+pass it as a command-line argument, or print it. Use the `--staging` flag on
+evaluation commands. The database guard rejects inherited production
+`DATABASE_URL` values rather than falling back to them.
+
+Answer evaluation requires `LLM_API_KEY` or `OPENAI_API_KEY`, an HTTPS
+`LLM_BASE_URL`, `JUDGE_MODEL`, and finite nonnegative answer/judge per-1K
+pricing values. Existing answer and judge retry loops bound the theoretical
+requests to at most four HTTP attempts per question per role; there is no
+configurable total-request cap, hard token cap, or hard spending enforcement.
+Reported token counts and costs are estimates and are not a budget guarantee.
+`run_answer_eval --staging` validates the provider configuration and then
+refuses to create clients or connect until a separately approved request,
+token, and spending control is implemented. The held-out model-assisted
+staging path is blocked for the same reason; retrieval-only evaluation remains
+available after database target validation.
+
+Evaluation answers and other external content may be exported as raw Markdown.
+Treat exported Markdown as untrusted input: downstream Markdown/HTML renderers
+must disable raw HTML or sanitize the rendered output, and must validate links.
+The application's own renderer has separate protections; those do not apply
+to external rendering or the downloaded raw Markdown.

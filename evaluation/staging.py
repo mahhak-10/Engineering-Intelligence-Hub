@@ -1,0 +1,571 @@
+"""Fail-closed configuration and read-only checks for staging evaluation."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping, Optional
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+
+AUTHORIZED_PROJECT_REF = "mwkbmmtispqsqykfajiq"
+STAGING_DATABASE_URL_ENV = "EIH_STAGING_DATABASE_URL"
+STAGING_FLAG = "--staging"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+QUESTIONS_FILE = PROJECT_ROOT / "evaluation" / "questions.json"
+_POOLER_HOST = re.compile(
+    r"aws-[0-9]+-[a-z0-9]+(?:-[a-z0-9]+)*\.pooler\.supabase\.com\Z"
+)
+_CONNECTION_OVERRIDES = (
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGPORT",
+    "PGDATABASE",
+    "PGUSER",
+    "PGPASSWORD",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "PGTARGETSESSIONATTRS",
+    "PGSSLMODE",
+    "PGSSLROOTCERT",
+    "PGSSLCERT",
+    "PGSSLKEY",
+    "PGSSLCRL",
+    "PGSSLCRLDIR",
+    "PGSSLNEGOTIATION",
+)
+
+
+class StagingConfigurationError(RuntimeError):
+    """A staging target or provider configuration failed closed validation."""
+
+
+class StagingPreflightError(RuntimeError):
+    """A read-only staging preflight could not establish readiness."""
+
+
+@dataclass(frozen=True)
+class StagingDatabaseTarget:
+    url: str = field(repr=False)
+    host: str
+    username: str
+    port: int
+    database: str
+    endpoint_kind: str
+
+
+@dataclass(frozen=True)
+class ProviderReadiness:
+    answer_model: str
+    judge_model: str
+    max_answer_requests: int
+    max_judge_requests: int
+    hard_request_limit: bool = False
+    hard_token_limit: bool = False
+    hard_spend_limit: bool = False
+    token_estimate_basis: str = (
+        "cl100k_base prompt and completion counts measured during the run"
+    )
+    cost_estimate_basis: str = (
+        "measured token counts multiplied by configured per-1K prices; estimate only"
+    )
+
+
+def bootstrap_staging_cli() -> bool:
+    """Disable dotenv before backend imports when an evaluation opts into staging."""
+    if STAGING_FLAG not in sys.argv:
+        return False
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    return True
+
+
+bootstrap_staging_cli()
+
+
+def add_staging_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        STAGING_FLAG,
+        action="store_true",
+        help="Require a validated, explicitly configured staging database target.",
+    )
+
+
+def validate_staging_database_url(value: str) -> StagingDatabaseTarget:
+    """Validate the URL shape and exact Supabase project target without logging it."""
+    if not isinstance(value, str) or not value:
+        raise StagingConfigurationError("Staging database URL is missing")
+
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        raise StagingConfigurationError("Staging database URL is malformed") from None
+
+    if (
+        parsed.scheme != "postgresql"
+        or parsed.query not in ("", "sslmode=verify-full")
+        or parsed.fragment
+        or not parsed.netloc
+        or parsed.netloc.count("@") != 1
+        or parsed.path != "/postgres"
+    ):
+        raise StagingConfigurationError(
+            "Staging database URL has unsupported or ambiguous components"
+        )
+
+    if parsed.query:
+        try:
+            query = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            raise StagingConfigurationError(
+                "Staging database URL has malformed TLS options"
+            ) from None
+        if query != [("sslmode", "verify-full")]:
+            raise StagingConfigurationError(
+                "Staging database URL must use verified TLS"
+            )
+
+    username = parsed.username or ""
+    password = parsed.password
+    decoded_password = unquote(password) if password else ""
+    if (
+        not username
+        or "%" in username
+        or unquote(username) != username
+        or not password
+        or re.search(r"%(?![0-9A-Fa-f]{2})", password)
+        or not decoded_password
+        or any(character in decoded_password for character in ("\x00", "\r", "\n"))
+        or parsed.hostname is None
+        or port != 5432
+    ):
+        raise StagingConfigurationError(
+            "Staging database URL is missing required connection fields"
+        )
+
+    host = parsed.hostname.lower()
+    direct_host = f"db.{AUTHORIZED_PROJECT_REF}.supabase.co"
+    if host == direct_host and username == "postgres":
+        endpoint_kind = "direct"
+    elif (
+        _POOLER_HOST.fullmatch(host)
+        and username == f"postgres.{AUTHORIZED_PROJECT_REF}"
+    ):
+        endpoint_kind = "session_pooler"
+    else:
+        raise StagingConfigurationError(
+            "Staging database host and username do not identify the authorized project"
+        )
+
+    return StagingDatabaseTarget(
+        url=value,
+        host=host,
+        username=username,
+        port=port,
+        database="postgres",
+        endpoint_kind=endpoint_kind,
+    )
+
+
+def resolve_staging_database(
+    environ: Optional[Mapping[str, str]] = None,
+) -> StagingDatabaseTarget:
+    env = os.environ if environ is None else environ
+    value = env.get(STAGING_DATABASE_URL_ENV)
+    if not value:
+        raise StagingConfigurationError(
+            f"{STAGING_DATABASE_URL_ENV} must contain the authorized staging target"
+        )
+    target = validate_staging_database_url(value)
+
+    inherited_url = env.get("DATABASE_URL")
+    if inherited_url and inherited_url != target.url:
+        raise StagingConfigurationError(
+            "Conflicting DATABASE_URL and staging database configuration"
+        )
+    for name in _CONNECTION_OVERRIDES:
+        if env.get(name):
+            raise StagingConfigurationError(
+                f"Conflicting database connection override: {name}"
+            )
+    return target
+
+
+def configure_staging_database() -> StagingDatabaseTarget:
+    if os.environ.get("PYTHON_DOTENV_DISABLED") != "1":
+        raise StagingConfigurationError(
+            "Staging mode requires PYTHON_DOTENV_DISABLED=1 before backend imports"
+        )
+    target = resolve_staging_database()
+    os.environ["DATABASE_URL"] = target.url
+    os.environ["EIH_STAGING_MODE"] = "1"
+    return target
+
+
+def validate_runtime_database_url(database_url: str) -> StagingDatabaseTarget:
+    """Revalidate the exact URL consumed by the DB driver in staging mode."""
+    target = resolve_staging_database()
+    if database_url != target.url:
+        raise StagingConfigurationError(
+            "Database driver URL differs from the validated staging target"
+        )
+    return target
+
+
+def _validate_https_provider(env: Mapping[str, str]) -> None:
+    api_key = env.get("LLM_API_KEY") or env.get("OPENAI_API_KEY")
+    if not api_key or not api_key.strip():
+        raise StagingConfigurationError(
+            "LLM_API_KEY or OPENAI_API_KEY must be configured"
+        )
+    base_url = env.get("LLM_BASE_URL") or "https://api.openai.com/v1"
+    try:
+        parsed = urlsplit(base_url)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        raise StagingConfigurationError("LLM_BASE_URL is malformed") from None
+    if (
+        parsed.scheme != "https"
+        or not hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise StagingConfigurationError(
+            "LLM_BASE_URL must be an unambiguous HTTPS endpoint"
+        )
+
+
+def validate_llm_provider_config(
+    environ: Optional[Mapping[str, str]] = None,
+) -> str:
+    env = os.environ if environ is None else environ
+    _validate_https_provider(env)
+    answer_model = env.get("LLM_MODEL") or "gpt-4o-mini"
+    if not answer_model.strip():
+        raise StagingConfigurationError("LLM_MODEL must be configured")
+    return answer_model
+
+
+def validate_answer_provider_config(
+    environ: Optional[Mapping[str, str]], question_count: int
+) -> ProviderReadiness:
+    env = os.environ if environ is None else environ
+    answer_model = validate_llm_provider_config(env)
+    if (
+        not isinstance(question_count, int)
+        or isinstance(question_count, bool)
+        or question_count < 1
+    ):
+        raise StagingConfigurationError(
+            "Proposed answer-evaluation question count must be positive"
+        )
+
+    judge_model = env.get("JUDGE_MODEL")
+    if not judge_model or not judge_model.strip():
+        raise StagingConfigurationError("JUDGE_MODEL must be configured")
+
+    price_names = (
+        "EVAL_ANSWER_INPUT_PRICE_PER_1K",
+        "EVAL_ANSWER_OUTPUT_PRICE_PER_1K",
+        "EVAL_JUDGE_INPUT_PRICE_PER_1K",
+        "EVAL_JUDGE_OUTPUT_PRICE_PER_1K",
+    )
+    for name in price_names:
+        try:
+            value = float(env[name])
+        except (KeyError, TypeError, ValueError):
+            raise StagingConfigurationError(
+                f"{name} must be a finite, nonnegative number"
+            ) from None
+        if not math.isfinite(value) or value < 0:
+            raise StagingConfigurationError(
+                f"{name} must be a finite, nonnegative number"
+            )
+
+    # Each answer and judge can retry at the rubric/JSON level and the HTTP level.
+    return ProviderReadiness(
+        answer_model=answer_model,
+        judge_model=judge_model,
+        max_answer_requests=question_count * 4,
+        max_judge_requests=question_count * 4,
+    )
+
+
+def require_hard_provider_budgets(readiness: ProviderReadiness) -> None:
+    if not (
+        readiness.hard_request_limit
+        and readiness.hard_token_limit
+        and readiness.hard_spend_limit
+    ):
+        require_provider_budget_controls(
+            readiness.max_answer_requests, readiness.max_judge_requests
+        )
+
+
+def require_provider_budget_controls(
+    max_answer_requests: int, max_judge_requests: int = 0
+) -> None:
+    raise StagingConfigurationError(
+        "Staging provider evaluation is blocked: proposed retry-bound "
+        f"maximum is {max_answer_requests} answer and {max_judge_requests} "
+        "judge HTTP attempts, but no enforced total-request, token, or "
+        "spending limits are configured"
+    )
+
+
+def verify_database_identity(
+    target: StagingDatabaseTarget,
+    *,
+    database: str,
+    session_user: str,
+    current_user: str,
+    ssl_enabled: bool,
+) -> None:
+    if ssl_enabled is not True:
+        raise StagingPreflightError("Database session is not using TLS")
+    if database != target.database:
+        raise StagingPreflightError(
+            "Authenticated database name does not match the staging target contract"
+        )
+    expected_user = target.username
+    if session_user != expected_user or current_user != expected_user:
+        raise StagingPreflightError(
+            "Authenticated database role does not match the validated target username"
+        )
+
+
+def _normalize_source(path: str) -> str:
+    return path.replace("\\", "/").strip().lower()
+
+
+def _rows(cursor, query: str):
+    cursor.execute(query)
+    return cursor.fetchall()
+
+
+def run_read_only_preflight(
+    target: StagingDatabaseTarget,
+    questions: list[dict],
+    *,
+    connection_factory=None,
+) -> dict:
+    """Inspect authenticated database identity, schema, and frozen-source coverage."""
+    configured_target = configure_staging_database()
+    if target != configured_target:
+        raise StagingConfigurationError(
+            "Preflight target differs from the validated staging configuration"
+        )
+    if connection_factory is None:
+        from backend.db import get_connection
+
+        connection_factory = get_connection
+
+    connection = None
+    cursor = None
+    try:
+        connection = connection_factory()
+        cursor = connection.cursor()
+        cursor.execute("BEGIN READ ONLY")
+        cursor.execute("SHOW transaction_read_only")
+        read_only_value = cursor.fetchone()[0]
+        if read_only_value not in (True, "on", "ON"):
+            raise StagingPreflightError("Database transaction is not read-only")
+
+        cursor.execute(
+            "SELECT current_database(), session_user, current_user"
+        )
+        database, session_user, current_user = cursor.fetchone()
+        cursor.execute(
+            "SELECT ssl, version, cipher FROM pg_stat_ssl "
+            "WHERE pid = pg_backend_pid()"
+        )
+        ssl_row = cursor.fetchone()
+        if not ssl_row:
+            raise StagingPreflightError(
+                "Authenticated database TLS status could not be established"
+            )
+        ssl_enabled, tls_version, _cipher = ssl_row
+        if tls_version not in ("TLSv1.2", "TLSv1.3"):
+            raise StagingPreflightError(
+                "Authenticated database TLS version is missing or below TLS 1.2"
+            )
+        verify_database_identity(
+            target,
+            database=database,
+            session_user=session_user,
+            current_user=current_user,
+            ssl_enabled=ssl_enabled,
+        )
+
+        cursor.execute(
+            "SELECT to_regclass('public.documents'), to_regclass('public.chunks'), "
+            "to_regclass('public.eval_runs')"
+        )
+        document_table, chunk_table, eval_runs_table = cursor.fetchone()
+        if not document_table or not chunk_table or not eval_runs_table:
+            raise StagingPreflightError(
+                "Required public schema table public.documents, public.chunks, "
+                "or public.eval_runs is missing"
+            )
+
+        columns_query = (
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND ("
+            "(table_name = 'documents' AND column_name IN "
+            "('source_path', 'repo', 'doc_type')) OR "
+            "(table_name = 'chunks' AND column_name IN "
+            "('chunk_id', 'source_path', 'repo', 'doc_type', 'text', 'embedding')) OR "
+            "(table_name = 'eval_runs' AND column_name IN "
+            "('git_commit', 'mode', 'config', 'metrics', 'per_question'))"
+            ")"
+        )
+        available_columns = set(_rows(cursor, columns_query))
+        required_columns = {
+            ("documents", column)
+            for column in ("source_path", "repo", "doc_type")
+        } | {
+            ("chunks", column)
+            for column in ("chunk_id", "source_path", "repo", "doc_type", "text", "embedding")
+        } | {
+            ("eval_runs", column)
+            for column in ("git_commit", "mode", "config", "metrics", "per_question")
+        }
+        missing_columns = sorted(required_columns - available_columns)
+        if missing_columns:
+            missing_labels = ", ".join(
+                f"public.{table}.{column}" for table, column in missing_columns
+            )
+            raise StagingPreflightError(
+                f"Required staging schema columns are missing: {missing_labels}"
+            )
+
+        cursor.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+        extension = cursor.fetchone()
+        if not extension:
+            raise StagingPreflightError("Required vector extension is unavailable")
+
+        cursor.execute(
+            "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+            "WHERE a.attrelid = 'public.chunks'::regclass "
+            "AND a.attname = 'embedding' AND NOT a.attisdropped"
+        )
+        embedding_type = cursor.fetchone()
+        if not embedding_type or embedding_type[0] != "vector(384)":
+            raise StagingPreflightError(
+                "Chunk embedding column is missing or is not vector(384)"
+            )
+
+        cursor.execute("SELECT count(*) FROM public.documents")
+        document_count = int(cursor.fetchone()[0])
+        cursor.execute("SELECT count(*) FROM public.chunks")
+        chunk_count = int(cursor.fetchone()[0])
+        cursor.execute("SELECT count(*) FROM public.chunks WHERE embedding IS NULL")
+        missing_embedding_count = int(cursor.fetchone()[0])
+        if missing_embedding_count:
+            raise StagingPreflightError(
+                f"Corpus contains {missing_embedding_count} chunks without embeddings"
+            )
+
+        document_distribution = _rows(
+            cursor,
+            "SELECT repo, doc_type, count(*) FROM public.documents "
+            "GROUP BY repo, doc_type ORDER BY repo, doc_type",
+        )
+        chunk_distribution = _rows(
+            cursor,
+            "SELECT repo, doc_type, count(*) FROM public.chunks "
+            "GROUP BY repo, doc_type ORDER BY repo, doc_type",
+        )
+        database_sources = {
+            _normalize_source(row[0])
+            for row in _rows(
+                cursor,
+                "SELECT source_path FROM public.documents ORDER BY source_path",
+            )
+        }
+        expected_sources = {
+            _normalize_source(source)
+            for question in questions
+            for source in question.get("expected_sources", [])
+            if isinstance(source, str)
+        }
+        missing_sources = sorted(expected_sources - database_sources)
+        if missing_sources:
+            sample = ", ".join(missing_sources[:10])
+            remainder = len(missing_sources) - min(10, len(missing_sources))
+            if remainder:
+                sample += f", and {remainder} more"
+            raise StagingPreflightError(
+                f"Frozen benchmark source coverage is incomplete "
+                f"({len(missing_sources)} expected sources missing: {sample})"
+            )
+
+        return {
+            "ready": True,
+            "endpoint_kind": target.endpoint_kind,
+            "configured_project_ref": AUTHORIZED_PROJECT_REF,
+            "identity_evidence": (
+                "Validated endpoint hostname, certificate-verified TLS, "
+                "and authenticated database/user identity matched."
+            ),
+            "identity_limitation": (
+                "This evidence does not independently attest a Supabase project "
+                "identifier returned by PostgreSQL."
+            ),
+            "database": database,
+            "session_user": session_user,
+            "current_user": current_user,
+            "tls_version": tls_version,
+            "vector_extension_version": extension[0],
+            "embedding_type": embedding_type[0],
+            "document_count": document_count,
+            "chunk_count": chunk_count,
+            "missing_embedding_count": missing_embedding_count,
+            "expected_source_count": len(expected_sources),
+            "missing_expected_sources": missing_sources,
+            "document_distribution": [
+                {"repo": repo, "doc_type": doc_type, "count": count}
+                for repo, doc_type, count in document_distribution
+            ],
+            "chunk_distribution": [
+                {"repo": repo, "doc_type": doc_type, "count": count}
+                for repo, doc_type, count in chunk_distribution
+            ],
+            "transaction_read_only": True,
+        }
+    except StagingPreflightError:
+        raise
+    except Exception as exc:
+        raise StagingPreflightError(
+            f"Read-only staging preflight failed: {type(exc).__name__}"
+        ) from None
+    finally:
+        if connection is not None:
+            try:
+                if cursor is not None:
+                    cursor.close()
+            finally:
+                try:
+                    connection.rollback()
+                finally:
+                    connection.close()
+
+
+def staging_preflight_main() -> int:
+    from evaluation.provenance import require_clean_tree
+
+    require_clean_tree(PROJECT_ROOT)
+    target = configure_staging_database()
+    questions = json.loads(QUESTIONS_FILE.read_text(encoding="utf-8"))
+    report = run_read_only_preflight(target, questions)
+    print(json.dumps(report, indent=2))
+    return 0
