@@ -328,10 +328,12 @@ def verify_database_identity(
     database: str,
     session_user: str,
     current_user: str,
-    ssl_enabled: bool,
+    client_tls_version: Optional[str],
 ) -> None:
-    if ssl_enabled is not True:
-        raise StagingPreflightError("Database session is not using TLS")
+    if client_tls_version not in ("TLSv1.2", "TLSv1.3"):
+        raise StagingPreflightError(
+            "Verified client TLS connection did not negotiate TLS 1.2 or newer"
+        )
     if database != target.database:
         raise StagingPreflightError(
             "Authenticated database name does not match the staging target contract"
@@ -373,6 +375,11 @@ def run_read_only_preflight(
     cursor = None
     try:
         connection = connection_factory()
+        client_tls_version = getattr(connection, "client_tls_version", None)
+        if client_tls_version not in ("TLSv1.2", "TLSv1.3"):
+            raise StagingPreflightError(
+                "Verified client TLS version is unavailable or below TLS 1.2"
+            )
         cursor = connection.cursor()
         cursor.execute("BEGIN READ ONLY")
         cursor.execute("SHOW transaction_read_only")
@@ -388,22 +395,22 @@ def run_read_only_preflight(
             "SELECT ssl, version, cipher FROM pg_stat_ssl "
             "WHERE pid = pg_backend_pid()"
         )
-        ssl_row = cursor.fetchone()
-        if not ssl_row:
-            raise StagingPreflightError(
-                "Authenticated database TLS status could not be established"
-            )
-        ssl_enabled, tls_version, _cipher = ssl_row
-        if tls_version not in ("TLSv1.2", "TLSv1.3"):
-            raise StagingPreflightError(
-                "Authenticated database TLS version is missing or below TLS 1.2"
-            )
+        server_tls_row = cursor.fetchone()
+        server_tls_metadata = (
+            {
+                "ssl": server_tls_row[0],
+                "version": server_tls_row[1],
+                "cipher": server_tls_row[2],
+            }
+            if server_tls_row
+            else None
+        )
         verify_database_identity(
             target,
             database=database,
             session_user=session_user,
             current_user=current_user,
-            ssl_enabled=ssl_enabled,
+            client_tls_version=client_tls_version,
         )
 
         cursor.execute(
@@ -521,10 +528,21 @@ def run_read_only_preflight(
                 "This evidence does not independently attest a Supabase project "
                 "identifier returned by PostgreSQL."
             ),
+            "tls_scope": (
+                "client-to-direct-PostgreSQL"
+                if target.endpoint_kind == "direct"
+                else "client-to-session-pooler"
+            ),
+            "pooler_to_database_tls": (
+                "not independently verified by the client connection"
+                if target.endpoint_kind == "session_pooler"
+                else None
+            ),
+            "client_tls_version": client_tls_version,
+            "server_tls_metadata": server_tls_metadata,
             "database": database,
             "session_user": session_user,
             "current_user": current_user,
-            "tls_version": tls_version,
             "vector_extension_version": extension[0],
             "embedding_type": embedding_type[0],
             "document_count": document_count,

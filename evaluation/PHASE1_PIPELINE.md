@@ -59,13 +59,19 @@ and role identity, then checks required tables, the vector extension, the
 384-dimensional embedding column, document/chunk counts, missing embeddings,
 benchmark expected-source coverage, and repository/document-type distributions.
 It always rolls back and never writes evaluation rows or modifies the database.
-Direct endpoints additionally have a project-specific TLS hostname; session
-pooler verification requires the authenticated role to expose the project-
-qualified username. If PostgreSQL does not expose that identity, preflight
-fails closed. PostgreSQL does not return an independently verifiable Supabase
-project reference, so even successful endpoint/TLS/role checks are evidence,
-not an absolute project-identity attestation. Do not proceed if independent
-staging identity remains uncertain.
+The client TLS version is captured from the TLS socket created by pg8000, whose
+verified SSL context requires the repository CA, hostname verification, and
+TLS 1.2 or newer. `pg_stat_ssl` is retained only as server-side diagnostic
+metadata; a missing row does not establish client TLS. For a direct endpoint,
+the client TLS socket terminates at PostgreSQL. For a session pooler, it verifies
+the client-to-pooler connection; PostgreSQL-side TLS metadata describes the
+separate pooler-to-database leg, which this client cannot independently verify.
+Session pooler verification also requires the authenticated role to expose the
+project-qualified username. If PostgreSQL does not expose that identity,
+preflight fails closed. PostgreSQL does not return an independently verifiable
+Supabase project reference, so even successful endpoint/TLS/role checks are
+evidence, not an absolute project-identity attestation. Do not proceed if
+independent staging identity remains uncertain.
 
 The PowerShell orchestration script accepts `-Staging`; it runs this preflight
 before its existing read-only row-count check and propagates `--staging` to

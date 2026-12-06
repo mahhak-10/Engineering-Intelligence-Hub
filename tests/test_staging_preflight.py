@@ -1,4 +1,5 @@
 import os
+import ssl
 import sys
 
 import pytest
@@ -166,7 +167,7 @@ def test_authenticated_tls_identity_must_match_validated_endpoint():
         database="postgres",
         session_user="postgres",
         current_user="postgres",
-        ssl_enabled=True,
+        client_tls_version="TLSv1.3",
     )
 
     with pytest.raises(StagingPreflightError):
@@ -175,7 +176,7 @@ def test_authenticated_tls_identity_must_match_validated_endpoint():
             database="postgres",
             session_user="other",
             current_user="other",
-            ssl_enabled=True,
+            client_tls_version="TLSv1.3",
         )
     with pytest.raises(StagingPreflightError):
         verify_database_identity(
@@ -183,7 +184,7 @@ def test_authenticated_tls_identity_must_match_validated_endpoint():
             database="postgres",
             session_user="postgres",
             current_user="postgres",
-            ssl_enabled=False,
+            client_tls_version="TLSv1.1",
         )
 
     pooler = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
@@ -192,7 +193,7 @@ def test_authenticated_tls_identity_must_match_validated_endpoint():
         database="postgres",
         session_user=f"postgres.{PROJECT_REF}",
         current_user=f"postgres.{PROJECT_REF}",
-        ssl_enabled=True,
+        client_tls_version="TLSv1.3",
     )
     with pytest.raises(StagingPreflightError):
         verify_database_identity(
@@ -200,7 +201,7 @@ def test_authenticated_tls_identity_must_match_validated_endpoint():
             database="postgres",
             session_user="postgres",
             current_user="postgres",
-            ssl_enabled=True,
+            client_tls_version="TLSv1.3",
         )
 
 
@@ -243,13 +244,19 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, rows, identity=None, tls=None):
+    def __init__(
+        self,
+        rows,
+        identity=None,
+        tls=(True, "TLSv1.3", "TLS_AES_256_GCM_SHA384"),
+        client_tls_version="TLSv1.3",
+    ):
         cursor_options = {}
         if identity is not None:
             cursor_options["identity"] = identity
-        if tls is not None:
-            cursor_options["tls"] = tls
+        cursor_options["tls"] = tls
         self.cursor_instance = FakeCursor(rows, **cursor_options)
+        self.client_tls_version = client_tls_version
         self.autocommit = False
         self.committed = False
         self.rolled_back = False
@@ -333,6 +340,8 @@ def test_read_only_preflight_checks_schema_corpus_and_rolls_back(monkeypatch):
     assert report["chunk_count"] == 3
     assert report["missing_embedding_count"] == 0
     assert report["missing_expected_sources"] == []
+    assert report["client_tls_version"] == "TLSv1.3"
+    assert report["server_tls_metadata"]["version"] == "TLSv1.3"
     assert connection.rolled_back is True
     assert connection.committed is False
     assert all(
@@ -340,6 +349,74 @@ def test_read_only_preflight_checks_schema_corpus_and_rolls_back(monkeypatch):
         or query.startswith(("SHOW ", "SELECT "))
         for query in connection.cursor_instance.executed
     )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_user", "tls_scope", "pooler_tls"),
+    [
+        (
+            DIRECT_URL,
+            "postgres",
+            "client-to-direct-PostgreSQL",
+            None,
+        ),
+        (
+            POOLER_URL,
+            f"postgres.{PROJECT_REF}",
+            "client-to-session-pooler",
+            "not independently verified by the client connection",
+        ),
+    ],
+)
+def test_preflight_uses_client_tls_when_server_tls_metadata_is_missing(
+    monkeypatch, url, expected_user, tls_scope, pooler_tls
+):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": url})
+    connection = FakeConnection(
+        _preflight_rows(),
+        identity=("postgres", expected_user, expected_user),
+        tls=None,
+        client_tls_version="TLSv1.3",
+    )
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", url)
+    monkeypatch.setenv("DATABASE_URL", url)
+
+    report = run_read_only_preflight(
+        target,
+        [{"expected_sources": ["docs/known.md"]}],
+        connection_factory=lambda: connection,
+    )
+
+    assert report["client_tls_version"] == "TLSv1.3"
+    assert report["server_tls_metadata"] is None
+    assert report["tls_scope"] == tls_scope
+    assert report["pooler_to_database_tls"] == pooler_tls
+    assert connection.rolled_back is True
+
+
+@pytest.mark.parametrize("client_tls_version", [None, "TLSv1.1"])
+def test_preflight_rejects_missing_or_insecure_client_tls(
+    monkeypatch, client_tls_version
+):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+    connection = FakeConnection(
+        _preflight_rows(),
+        client_tls_version=client_tls_version,
+    )
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+
+    with pytest.raises(StagingPreflightError, match="client TLS"):
+        run_read_only_preflight(
+            target,
+            [{"expected_sources": ["docs/known.md"]}],
+            connection_factory=lambda: connection,
+        )
+
+    assert connection.cursor_instance.executed == []
+    assert connection.rolled_back is True
 
 
 def test_read_only_preflight_stops_for_missing_schema_or_corpus_coverage(monkeypatch):
@@ -482,48 +559,163 @@ def test_invalid_database_configuration_makes_zero_driver_calls(monkeypatch):
     assert calls == []
 
 
-def test_staging_driver_uses_validated_target_with_full_tls(monkeypatch, tmp_path):
+class FakeSSLSocket:
+    def __init__(self, version):
+        self._version = version
+
+    def version(self):
+        return self._version
+
+
+class FakeSSLContext:
+    def __init__(self, version="TLSv1.3", error=None):
+        self.check_hostname = False
+        self.verify_mode = None
+        self.minimum_version = None
+        self.version = version
+        self.error = error
+        self.server_hostname = None
+
+    def wrap_socket(self, sock, server_hostname=None):
+        self.server_hostname = server_hostname
+        if self.error is not None:
+            raise self.error
+        return FakeSSLSocket(self.version)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_host", "expected_user"),
+    [
+        (DIRECT_URL, f"db.{PROJECT_REF}.supabase.co", "postgres"),
+        (
+            POOLER_URL,
+            "aws-0-us-east-1.pooler.supabase.com",
+            f"postgres.{PROJECT_REF}",
+        ),
+    ],
+)
+def test_staging_driver_records_verified_tls_for_direct_and_pooler(
+    monkeypatch, tmp_path, url, expected_host, expected_user
+):
     import backend.db as db
 
     calls = []
-
-    class Context:
-        pass
-
-    context = Context()
+    context = FakeSSLContext()
+    driver_connection = FakeConnection(_preflight_rows())
     ca_file = tmp_path / "ca.crt"
     ca_file.write_text("synthetic CA fixture")
     monkeypatch.setattr(db, "CA_CERT", ca_file)
     monkeypatch.setattr(db.ssl, "create_default_context", lambda cafile: context)
-    monkeypatch.setattr(
-        db.pg8000.dbapi, "connect", lambda **kwargs: calls.append(kwargs) or object()
-    )
+    def connect(**kwargs):
+        calls.append(kwargs)
+        kwargs["ssl_context"].wrap_socket(
+            object(), server_hostname=kwargs["host"]
+        )
+        return driver_connection
+
+    monkeypatch.setattr(db.pg8000.dbapi, "connect", connect)
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("EIH_STAGING_MODE", "1")
-    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
-    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", url)
+    monkeypatch.setenv("DATABASE_URL", url)
 
-    db.get_connection()
+    connection = db.get_connection()
 
     assert len(calls) == 1
-    assert calls[0]["host"] == f"db.{PROJECT_REF}.supabase.co"
-    assert calls[0]["user"] == "postgres"
+    assert calls[0]["host"] == expected_host
+    assert calls[0]["user"] == expected_user
     assert calls[0]["password"] == "synthetic!password"
     assert calls[0]["port"] == 5432
     assert calls[0]["database"] == "postgres"
-    assert calls[0]["ssl_context"] is context
+    assert calls[0]["ssl_context"]._context is context
+    assert context.check_hostname is True
+    assert context.verify_mode == db.ssl.CERT_REQUIRED
+    assert context.minimum_version == db.ssl.TLSVersion.TLSv1_2
+    assert context.server_hostname == expected_host
+    assert connection.client_tls_version == "TLSv1.3"
+    assert connection._connection is driver_connection
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        DIRECT_URL,
+        POOLER_URL,
+    ],
+)
+@pytest.mark.parametrize("version", [None, "TLSv1.1"])
+def test_staging_driver_rejects_unverified_or_insecure_client_tls(
+    monkeypatch, tmp_path, url, version
+):
+    import backend.db as db
+
+    context = FakeSSLContext(version=version)
+    driver_connection = FakeConnection(_preflight_rows())
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_text("synthetic CA fixture")
+    monkeypatch.setattr(db, "CA_CERT", ca_file)
+    monkeypatch.setattr(db.ssl, "create_default_context", lambda cafile: context)
+
+    def connect(**kwargs):
+        kwargs["ssl_context"].wrap_socket(
+            object(), server_hostname=kwargs["host"]
+        )
+        return driver_connection
+
+    monkeypatch.setattr(db.pg8000.dbapi, "connect", connect)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_MODE", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", url)
+    monkeypatch.setenv("DATABASE_URL", url)
+
+    with pytest.raises(RuntimeError, match="client TLS version"):
+        db.get_connection()
+
+    assert driver_connection.closed is True
     assert context.check_hostname is True
     assert context.verify_mode == db.ssl.CERT_REQUIRED
     assert context.minimum_version == db.ssl.TLSVersion.TLSv1_2
 
-    def fail_connect(**kwargs):
-        raise RuntimeError("postgresql://user:secret@host/database")
 
-    monkeypatch.setattr(db.pg8000.dbapi, "connect", fail_connect)
-    with pytest.raises(RuntimeError, match="Staging database connection failed") as error:
+@pytest.mark.parametrize("url", [DIRECT_URL, POOLER_URL])
+def test_staging_driver_fails_closed_on_certificate_or_hostname_verification(
+    monkeypatch, tmp_path, url
+):
+    import backend.db as db
+
+    context = FakeSSLContext(
+        error=ssl.SSLCertVerificationError("synthetic certificate failure")
+    )
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_text("synthetic CA fixture")
+    monkeypatch.setattr(db, "CA_CERT", ca_file)
+    monkeypatch.setattr(db.ssl, "create_default_context", lambda cafile: context)
+    calls = []
+
+    def connect(**kwargs):
+        calls.append(kwargs)
+        kwargs["ssl_context"].wrap_socket(
+            object(), server_hostname=kwargs["host"]
+        )
+        raise AssertionError("TLS verification failure must abort connection")
+
+    monkeypatch.setattr(db.pg8000.dbapi, "connect", connect)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_MODE", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", url)
+    monkeypatch.setenv("DATABASE_URL", url)
+
+    with pytest.raises(
+        RuntimeError, match="Staging database connection failed"
+    ) as error:
         db.get_connection()
-    assert "secret" not in str(error.value)
+
+    assert calls
+    assert "synthetic certificate failure" not in str(error.value)
     assert "postgresql://" not in str(error.value)
+    assert context.check_hostname is True
+    assert context.verify_mode == db.ssl.CERT_REQUIRED
+    assert context.minimum_version == db.ssl.TLSVersion.TLSv1_2
 
 
 def test_staging_mode_bootstrap_disables_dotenv_before_backend_import(monkeypatch):

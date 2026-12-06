@@ -22,13 +22,37 @@ _pool_lock = threading.Lock()
 _total_connections = 0
 
 
+class _TLSVersionRecordingContext:
+    def __init__(self, context):
+        self._context = context
+        self.negotiated_version = None
+
+    def __getattr__(self, name):
+        return getattr(self._context, name)
+
+    def wrap_socket(self, *args, **kwargs):
+        tls_socket = self._context.wrap_socket(*args, **kwargs)
+        self.negotiated_version = tls_socket.version()
+        return tls_socket
+
+
+class StagingDatabaseConnection:
+    def __init__(self, connection, client_tls_version):
+        self._connection = connection
+        self.client_tls_version = client_tls_version
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
 def _create_connection():
     database_url = os.getenv("DATABASE_URL")
 
     if not database_url:
         raise RuntimeError("DATABASE_URL is not configured")
 
-    if os.getenv("EIH_STAGING_MODE") == "1":
+    staging_mode = os.getenv("EIH_STAGING_MODE") == "1"
+    if staging_mode:
         validate_runtime_database_url(database_url)
 
     if not CA_CERT.is_file():
@@ -44,23 +68,44 @@ def _create_connection():
     ssl_context.check_hostname = True
     ssl_context.verify_mode = ssl.CERT_REQUIRED
     ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+    driver_ssl_context = (
+        _TLSVersionRecordingContext(ssl_context) if staging_mode else ssl_context
+    )
 
     try:
-        return pg8000.dbapi.connect(
+        connection = pg8000.dbapi.connect(
             user=unquote(url.username),
             password=unquote(url.password),
             host=url.hostname,
             port=url.port or 5432,
             database=url.path.lstrip("/"),
-            ssl_context=ssl_context,
+            ssl_context=driver_ssl_context,
             timeout=20,
         )
     except Exception as exc:
-        if os.getenv("EIH_STAGING_MODE") == "1":
+        if staging_mode:
             raise RuntimeError(
                 f"Staging database connection failed ({type(exc).__name__})"
             ) from None
         raise
+
+    if not staging_mode:
+        return connection
+
+    client_tls_version = driver_ssl_context.negotiated_version
+    if client_tls_version not in ("TLSv1.2", "TLSv1.3"):
+        try:
+            connection.close()
+        except Exception as exc:
+            raise RuntimeError(
+                "Staging TLS verification failed and connection cleanup "
+                f"failed ({type(exc).__name__})"
+            ) from None
+        raise RuntimeError(
+            "Staging client TLS version could not be verified at TLS 1.2 or newer"
+        )
+
+    return StagingDatabaseConnection(connection, client_tls_version)
 
 
 class PooledConnection:
