@@ -811,5 +811,5 @@ test("asking streams an answer and clicking its citation opens the matching sour
   await expect(page.getByRole("button", { name: "[1]" })).toBeVisible();
   await page.getByRole("button", { name: "[1]" }).click();
   await expect(page.getByText("Expanded source body from PDF page four.")).toBeVisible();
-  await expect(page.getByText("Page 4 · score 0.910")).toBeVisible();
+  await expect(page.getByText("Page 4 · Score metric unavailable: 0.910")).toBeVisible();
 });

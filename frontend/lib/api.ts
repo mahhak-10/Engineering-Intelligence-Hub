@@ -2,6 +2,11 @@ export type RetrievalMode =
   | "vector" | "hybrid" | "keyword" | "keyword_or"
   | "keyword_identifier" | "keyword_combined";
 
+// Keep in sync with backend.main.SearchFilters. Values beyond these bounds
+// remain visible in discovery but cannot be used as active chat filters.
+export const MAX_REPOSITORY_FILTER_LENGTH = 1024;
+export const MAX_SOURCE_PATH_FILTER_LENGTH = 4096;
+
 export type SearchFilters = {
   repo?: string;
   doc_type?: "doc" | "code" | "issue" | "incident";
@@ -16,20 +21,43 @@ export type ChatRequest = {
   conversation_id?: string;
 };
 
+export type SourceScoreMetric =
+  | "cosine_similarity"
+  | "ts_rank"
+  | "ts_rank_cd"
+  | "weighted_ts_rank_cd"
+  | "reciprocal_rank_fusion"
+  | "unknown";
+
+export type SourceScoreMetadata = {
+  retrieval_mode: RetrievalMode | null;
+  value: number | null;
+  metric: SourceScoreMetric;
+  ranking_metric: SourceScoreMetric;
+  ranking_value: number | null;
+};
+
 export type ChatSource = {
   id: string;
   path: string;
+  repo?: string;
+  type?: "code" | "doc" | "issue" | "incident";
+  symbol?: string;
   heading: string | null;
   start_line: number | null;
   end_line: number | null;
   page_number: number | null;
   score: number;
+  // Optional persisted/API metadata is untrusted at runtime and is validated
+  // at the rendering boundary so malformed metadata cannot discard a source.
+  score_metadata?: unknown;
   snippet: string;
+  citation_index?: number;
 };
 
 export type FullSource = {
-  id: string; path: string; repo: string; type: string; heading: string | null; page_number: number | null;
-  symbol: string | null; start_line: number | null; end_line: number | null; text: string;
+  id: string; path: string; repo?: string; type?: "code" | "doc" | "issue" | "incident"; heading: string | null; page_number: number | null;
+  symbol?: string; start_line: number | null; end_line: number | null; text: string;
 };
 
 export type ChatResponse = {
@@ -48,8 +76,92 @@ export type ChatResponse = {
     model_insufficient_evidence: boolean | null;
     final_abstained: boolean;
   };
-  config: { mode?: RetrievalMode; top_k: number; model: string };
+  config: { mode?: RetrievalMode; top_k: number; model: string; filters?: unknown };
 };
+
+export type FilterOptionPage = {
+  items: string[];
+  has_more: boolean;
+  next_cursor: string | null;
+};
+
+export type FilterOptionRequest = {
+  limit?: number;
+  search?: string;
+  cursor?: string;
+};
+
+export type PathFilterOptionRequest = FilterOptionRequest & {
+  repo?: string;
+  doc_type?: SearchFilters["doc_type"];
+};
+
+function isFilterOptionPage(value: unknown): value is FilterOptionPage {
+  if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every((item) => typeof item === "string" && item.trim().length > 0)) return false;
+  if (typeof value.has_more !== "boolean") return false;
+  if (value.next_cursor !== null && (typeof value.next_cursor !== "string" || value.next_cursor.trim().length === 0)) return false;
+  if (value.has_more) return value.items.length > 0 && typeof value.next_cursor === "string";
+  return value.next_cursor === null;
+}
+
+function discoveryQuery(parameters: FilterOptionRequest): string {
+  const query = new URLSearchParams();
+  const limit = parameters.limit ?? 20;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid filter option page size.");
+  query.set("limit", String(limit));
+  if (typeof parameters.search === "string" && parameters.search.trim()) {
+    query.set("search", parameters.search.slice(0, 128));
+  }
+  if (parameters.cursor !== undefined) {
+    if (!parameters.cursor.trim()) throw new Error("Invalid filter option cursor.");
+    query.set("cursor", parameters.cursor);
+  }
+  return query.toString();
+}
+
+async function getFilterOptionPage(path: string, query: URLSearchParams, signal?: AbortSignal): Promise<FilterOptionPage> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}?${query.toString()}`, { signal });
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
+    throw new Error("Could not load source filter options.");
+  }
+  if (!response.ok) throw new Error(`Filter options could not be loaded (${response.status}).`);
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("Filter options returned an invalid response.");
+  }
+  const limit = Number(query.get("limit"));
+  if (!isFilterOptionPage(payload) || payload.items.length > limit) throw new Error("Filter options returned an invalid response.");
+  return payload;
+}
+
+export async function listRepositoryFilterOptions(
+  parameters: FilterOptionRequest = {},
+  signal?: AbortSignal,
+): Promise<FilterOptionPage> {
+  const query = new URLSearchParams(discoveryQuery(parameters));
+  return getFilterOptionPage("/filter-options/repos", query, signal);
+}
+
+export async function listPathFilterOptions(
+  parameters: PathFilterOptionRequest = {},
+  signal?: AbortSignal,
+): Promise<FilterOptionPage> {
+  const query = new URLSearchParams(discoveryQuery(parameters));
+  if (parameters.repo !== undefined) {
+    if (!parameters.repo.trim()) throw new Error("Invalid repository scope.");
+    query.set("repo", parameters.repo);
+  }
+  if (parameters.doc_type !== undefined) {
+    if (!["doc", "code", "issue", "incident"].includes(parameters.doc_type)) throw new Error("Invalid document type scope.");
+    query.set("doc_type", parameters.doc_type);
+  }
+  return getFilterOptionPage("/filter-options/paths", query, signal);
+}
 
 const retrievalModes: readonly RetrievalMode[] = [
   "vector", "hybrid", "keyword", "keyword_or", "keyword_identifier", "keyword_combined",
@@ -67,36 +179,66 @@ function isNullableFiniteNumber(value: unknown): value is number | null {
   return value === null || isFiniteNumber(value);
 }
 
-function isChatSource(value: unknown): value is ChatSource {
-  if (!isRecord(value)) return false;
-  return typeof value.id === "string"
+const sourceTypes = ["code", "doc", "issue", "incident"] as const;
+
+function optionalSourceString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+export function normalizeChatSource(value: unknown): ChatSource | null {
+  if (!isRecord(value)) return null;
+  if (!(typeof value.id === "string"
     && typeof value.path === "string"
     && (typeof value.heading === "string" || value.heading === null)
     && isNullableFiniteNumber(value.start_line)
     && isNullableFiniteNumber(value.end_line)
     && isNullableFiniteNumber(value.page_number)
     && isFiniteNumber(value.score)
-    && typeof value.snippet === "string";
+    && typeof value.snippet === "string")) return null;
+  const type = typeof value.type === "string" && sourceTypes.includes(value.type as typeof sourceTypes[number])
+    ? value.type as ChatSource["type"] : undefined;
+  return {
+    id: value.id,
+    path: value.path,
+    heading: value.heading,
+    start_line: value.start_line,
+    end_line: value.end_line,
+    page_number: value.page_number,
+    score: value.score,
+    snippet: value.snippet,
+    ...(optionalSourceString(value.repo) !== undefined ? { repo: optionalSourceString(value.repo) } : {}),
+    ...(type !== undefined ? { type } : {}),
+    ...(optionalSourceString(value.symbol) !== undefined ? { symbol: optionalSourceString(value.symbol) } : {}),
+    ...(value.score_metadata !== undefined ? { score_metadata: value.score_metadata } : {}),
+  };
 }
 
-function isFinalChatResponse(value: unknown): value is Omit<ChatResponse, "answer"> {
-  if (!isRecord(value)) return false;
-  const sources = value.sources;
+function normalizeSourceArray(value: unknown[]): ChatSource[] {
+  return value.flatMap((item, index) => {
+    const source = normalizeChatSource(item);
+    return source ? [{ ...source, citation_index: index + 1 }] : [];
+  });
+}
+
+function normalizeFinalChatResponse(value: unknown): Omit<ChatResponse, "answer"> | null {
+  if (!isRecord(value)) return null;
+  const normalizedSources = Array.isArray(value.sources) ? normalizeSourceArray(value.sources) : null;
+  const sourceCount = Array.isArray(value.sources) ? value.sources.length : 0;
+  if (!normalizedSources) return null;
   const citations = value.citations;
   const config = value.config;
-  if (!Array.isArray(sources) || !sources.every(isChatSource)) return false;
   if (!Array.isArray(citations)
     || !citations.every((citation) => typeof citation === "number"
-      && Number.isSafeInteger(citation) && citation > 0 && citation <= sources.length)) return false;
+      && Number.isSafeInteger(citation) && citation > 0 && citation <= sourceCount)) return null;
   if (typeof value.insufficient_evidence !== "boolean"
     || !isFiniteNumber(value.latency_ms) || value.latency_ms < 0
     || typeof value.context_truncated !== "boolean"
     || typeof value.conversation_id !== "string" || value.conversation_id.length === 0
     || !isRecord(config)
     || !Number.isSafeInteger(config.top_k) || (config.top_k as number) < 1
-    || typeof config.model !== "string") return false;
-  return config.mode === undefined
-    || (typeof config.mode === "string" && retrievalModes.includes(config.mode as RetrievalMode));
+    || typeof config.model !== "string") return null;
+  if (config.mode !== undefined && !(typeof config.mode === "string" && retrievalModes.includes(config.mode as RetrievalMode))) return null;
+  return { ...value, sources: normalizedSources, citations } as Omit<ChatResponse, "answer">;
 }
 
 export type SearchRequest = {
@@ -143,7 +285,12 @@ async function postJson<TRequest, TResponse>(path: string, body: TRequest): Prom
 }
 
 export const chat = (request: ChatRequest) =>
-  postJson<ChatRequest, ChatResponse>("/chat", request);
+  postJson<ChatRequest, unknown>("/chat", request).then((payload) => {
+    if (!isRecord(payload) || typeof payload.answer !== "string") throw new Error("The chat response was invalid.");
+    const normalized = normalizeFinalChatResponse(payload);
+    if (!normalized) throw new Error("The chat response was invalid.");
+    return { ...normalized, answer: payload.answer };
+  });
 
 export async function streamChat(
   request: ChatRequest,
@@ -195,8 +342,9 @@ export async function streamChat(
       answer = data.answer;
       onAnswer(answer);
     } else if (name === "final") {
-      if (!isFinalChatResponse(data)) throw new Error("The chat stream returned an invalid final response.");
-      final = data;
+      const normalized = normalizeFinalChatResponse(data);
+      if (!normalized) throw new Error("The chat stream returned an invalid final response.");
+      final = normalized;
       terminal = true;
     } else {
       throw new Error(typeof data.detail === "string" ? data.detail : "Chat stream failed.");
@@ -286,10 +434,27 @@ export async function listConversations(): Promise<ConversationItem[]> {
   if (!response.ok) throw new Error(`Could not load chat history (${response.status}).`);
   return ((await response.json()) as { conversations: ConversationItem[] }).conversations;
 }
-export async function fetchConversation(id: string): Promise<Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[]; retrieval_mode?: RetrievalMode; insufficient_evidence?: boolean } }>> {
+export type ConversationMessage = {
+  id?: unknown;
+  created_at?: unknown;
+  role: "user" | "assistant";
+  content: string;
+  citations?: { indices?: number[]; sources?: ChatSource[]; retrieval_mode?: RetrievalMode; insufficient_evidence?: boolean; filters?: unknown };
+};
+
+export async function fetchConversation(id: string): Promise<ConversationMessage[]> {
   const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`);
   if (!response.ok) throw new Error(`Could not load conversation (${response.status}).`);
-  return ((await response.json()) as { messages: Array<{ role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: ChatSource[]; retrieval_mode?: RetrievalMode; insufficient_evidence?: boolean } }> }).messages;
+  const payload = (await response.json()) as { messages: Array<{ id?: unknown; created_at?: unknown; role: "user" | "assistant"; content: string; citations?: { indices?: number[]; sources?: unknown[]; retrieval_mode?: RetrievalMode; insufficient_evidence?: boolean; filters?: unknown } }> };
+  return payload.messages.map((message) => ({
+    ...message,
+    ...(message.citations ? {
+      citations: {
+        ...message.citations,
+        ...(Array.isArray(message.citations.sources) ? { sources: normalizeSourceArray(message.citations.sources) } : {}),
+      },
+    } : {}),
+  })) as ConversationMessage[];
 }
 export async function renameConversation(id: string, title: string): Promise<void> {
   const response = await fetch(`${API_URL}/conversations/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });

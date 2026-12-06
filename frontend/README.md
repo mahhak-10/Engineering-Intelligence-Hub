@@ -17,3 +17,11 @@ npm run dev
 ```
 
 4. Open [http://localhost:3000](http://localhost:3000). CORS is restricted to origins listed in backend `CORS_ORIGINS`.
+
+## Export trust boundary
+
+Markdown answer exports preserve the answer's original Markdown and HTML-like
+text for fidelity. Treat downloaded exports as untrusted content: a separate
+Markdown viewer may interpret raw HTML or links differently from the
+application's sanitized in-app renderer. Review exports before rendering them
+in tools that execute or enable embedded HTML.

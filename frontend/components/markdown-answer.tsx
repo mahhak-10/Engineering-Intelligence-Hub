@@ -128,7 +128,7 @@ function safeMarkdownHref(href: string | undefined): string | undefined {
 }
 
 export default function MarkdownAnswer({ answer, sources, citations, onCitationClick }: MarkdownAnswerProps) {
-  const sourceByIndex = new Map(sources.map((source, index) => [index + 1, source]));
+  const sourceByIndex = new Map(sources.map((source, index) => [source.citation_index ?? index + 1, source]));
   const declaredCitations = new Set(citations);
   const citationPlugin = () => (tree: MarkdownAstNode) => {
     const visit = (node: MarkdownAstNode) => {
