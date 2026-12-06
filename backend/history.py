@@ -2,6 +2,21 @@
 from backend.db import get_connection
 
 MAX_HISTORY_MESSAGES = 12
+_FILTER_METADATA_FIELDS = {"repo", "doc_type", "source_path"}
+_FILTER_METADATA_DOC_TYPES = {"doc", "code", "issue", "incident"}
+
+
+def _is_valid_filter_metadata(filters):
+    """Accept only the validated scope shape; missing/malformed stays unknown."""
+    if type(filters) is not dict or not filters.keys() <= _FILTER_METADATA_FIELDS:
+        return False
+    for name, value in filters.items():
+        if name == "doc_type":
+            if type(value) is not str or value not in _FILTER_METADATA_DOC_TYPES:
+                return False
+        elif type(value) is not str or not value.strip():
+            return False
+    return True
 
 
 def ensure_conversation(conversation_id, question):
@@ -32,7 +47,7 @@ def get_history(conversation_id):
 
 def save_exchange(
     conversation_id, question, answer, citations, sources, latency_ms,
-    retrieval_mode=None, insufficient_evidence=None,
+    retrieval_mode=None, insufficient_evidence=None, filters=None,
 ):
     conn = get_connection(); cur = conn.cursor()
     try:
@@ -43,6 +58,9 @@ def save_exchange(
             citation_data["retrieval_mode"] = retrieval_mode
         if isinstance(insufficient_evidence, bool):
             citation_data["insufficient_evidence"] = insufficient_evidence
+        if _is_valid_filter_metadata(filters):
+            # An explicit empty object records a known unfiltered answer.
+            citation_data["filters"] = filters
         try:
             cur.execute("INSERT INTO public.messages (conversation_id, role, content, citations, latency_ms) VALUES (%s,'assistant',%s,%s::jsonb,%s)", (conversation_id, answer, json.dumps(citation_data), latency_ms))
         except Exception as exc:

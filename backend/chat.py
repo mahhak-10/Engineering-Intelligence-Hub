@@ -277,9 +277,58 @@ def prepare_context(results: list[dict], max_chars: int = 18000):
     return selected, truncated
 
 
-def public_sources(rows: list[dict]):
-    return [
-        {
+_SOURCE_SCORE_METRICS = {
+    "vector": ("cosine_similarity", "cosine_similarity"),
+    "keyword": ("ts_rank", "ts_rank"),
+    "keyword_or": ("ts_rank_cd", "ts_rank_cd"),
+    "keyword_identifier": ("ts_rank_cd", "ts_rank_cd"),
+    "keyword_combined": ("weighted_ts_rank_cd", "weighted_ts_rank_cd"),
+    "hybrid": ("cosine_similarity", "reciprocal_rank_fusion"),
+}
+
+_PUBLIC_SOURCE_TYPES = {"code", "doc", "issue", "incident"}
+
+
+def _optional_public_string(value):
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
+def public_sources(rows: list[dict], retrieval_mode: str | None = None):
+    metrics = _SOURCE_SCORE_METRICS.get(retrieval_mode)
+    if retrieval_mode not in _SOURCE_SCORE_METRICS:
+        retrieval_mode = None
+
+    def score_metadata(row: dict):
+        if metrics is None:
+            return {
+                "retrieval_mode": None,
+                "value": None,
+                "metric": "unknown",
+                "ranking_metric": "unknown",
+                "ranking_value": None,
+            }
+
+        metric, ranking_metric = metrics
+        raw_value = row.get("similarity")
+        raw_ranking_value = raw_value
+        if retrieval_mode in {"keyword", "keyword_or", "keyword_identifier", "keyword_combined"}:
+            raw_ranking_value = row.get("keyword_score")
+        elif retrieval_mode == "hybrid":
+            raw_ranking_value = row.get("hybrid_score")
+
+        return {
+            "retrieval_mode": retrieval_mode,
+            "value": finite_similarity(raw_value),
+            "metric": metric,
+            "ranking_metric": ranking_metric,
+            "ranking_value": finite_similarity(raw_ranking_value),
+        }
+
+    sources = []
+    for row in rows:
+        source = {
             "id": row.get("chunk_id"),
             "path": row.get("source_path"),
             "heading": row.get("heading_path"),
@@ -287,10 +336,25 @@ def public_sources(rows: list[dict]):
             "end_line": row.get("end_line"),
             "page_number": row.get("page_number"),
             "score": finite_similarity(row.get("similarity")) or 0.0,
+            "score_metadata": score_metadata(row),
             "snippet": str(row.get("text") or "")[:600],
         }
-        for row in rows
-    ]
+
+        repo = _optional_public_string(row.get("repo"))
+        if repo is not None:
+            source["repo"] = repo
+
+        doc_type = row.get("doc_type")
+        if isinstance(doc_type, str) and doc_type in _PUBLIC_SOURCE_TYPES:
+            source["type"] = doc_type
+
+        symbol = _optional_public_string(row.get("symbol"))
+        if symbol is not None:
+            source["symbol"] = symbol
+
+        sources.append(source)
+
+    return sources
 
 
 def guarded_answer(answer: ChatAnswer, source_count: int) -> ChatAnswer:

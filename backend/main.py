@@ -10,9 +10,9 @@ from typing import Literal
 from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.cors import CORSMiddleware
 
 from backend.chat import (
@@ -33,9 +33,16 @@ from backend.middleware import RequestLimitsMiddleware
 from backend.retrieval import KEYWORD_MODES, finite_similarity, get_source_chunk, search_chunks
 from backend import history as history_store
 from backend import library as document_library
+from backend import filter_options as source_filter_options
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Keep filter fields bounded while allowing realistic long indexed names. The
+# combined limits leave room within the existing 32 KiB request-body ceiling,
+# including multi-byte and escaped Unicode values in typical chat requests.
+MAX_REPOSITORY_FILTER_LENGTH = 1024
+MAX_SOURCE_PATH_FILTER_LENGTH = 4096
 
 embedding_client = None
 
@@ -79,9 +86,19 @@ app.add_middleware(
 class SearchFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    repo: str | None = Field(default=None, max_length=64)
+    # These bounds are shared by search and chat filter payloads. Discovery
+    # still returns exact stored values; the frontend marks values above the
+    # bounds as unavailable instead of offering a request that will be rejected.
+    repo: str | None = Field(default=None, max_length=MAX_REPOSITORY_FILTER_LENGTH)
     doc_type: Literal["doc", "code", "issue", "incident"] | None = None
-    source_path: str | None = Field(default=None, max_length=512)
+    source_path: str | None = Field(default=None, max_length=MAX_SOURCE_PATH_FILTER_LENGTH)
+
+    @field_validator("repo", "source_path")
+    @classmethod
+    def reject_blank_filter_values(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("Filter values must not be blank")
+        return value
 
 
 class SearchRequest(BaseModel):
@@ -111,6 +128,24 @@ class ConversationRename(BaseModel):
 
 
 ABSTENTION_THRESHOLDS = {"vector": 0.779509, "hybrid": 0.750467}
+SIMILARITY_THRESHOLD_ABSTENTION_MESSAGE = (
+    "The retrieved evidence did not meet the configured retrieval similarity threshold."
+)
+SCOPED_NO_HIT_ANSWER = (
+    "No matching evidence was found within the selected source filters. "
+    "Try changing or clearing the filters to broaden your search."
+)
+
+
+def _scoped_no_hit_answer(filters, retrieved):
+    """Return deterministic abstention only for a successful empty scoped search."""
+    if filters and not retrieved:
+        return ChatAnswer(
+            answer=SCOPED_NO_HIT_ANSWER,
+            citations=[],
+            insufficient_evidence=True,
+        )
+    return None
 
 
 def chat_abstention_enabled():
@@ -141,6 +176,89 @@ def get_llm_client():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+def _validate_discovery_text(name: str, value: str | None):
+    if value is not None and not value.strip():
+        raise HTTPException(status_code=422, detail=f"{name} must not be blank")
+    return value
+
+
+def _reject_repeated_discovery_parameters(request: Request, names: tuple[str, ...]):
+    for name in names:
+        if len(request.query_params.getlist(name)) > 1:
+            raise HTTPException(status_code=422, detail=f"{name} must be supplied once")
+
+
+@app.get(
+    "/filter-options/repos",
+    description=(
+        "Distinct repositories in the searchable chunk corpus. Cursor pagination is not a "
+        "database snapshot; reset the cursor whenever search or scope changes."
+    ),
+)
+def filter_option_repositories(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+    cursor: str | None = Query(
+        default=None,
+        min_length=1,
+        description="Last returned repository value; not length-capped to preserve stored text keys.",
+    ),
+    search: str | None = Query(default=None, min_length=1, max_length=128),
+):
+    _reject_repeated_discovery_parameters(request, ("limit", "cursor", "search"))
+    cursor = _validate_discovery_text("cursor", cursor)
+    search = _validate_discovery_text("search", search)
+    try:
+        return source_filter_options.list_repositories(
+            limit=limit, cursor_value=cursor, search=search
+        )
+    except Exception as exc:
+        logger.exception("Repository filter option discovery failed")
+        raise HTTPException(
+            status_code=500, detail="Repository filter options could not be loaded"
+        ) from exc
+
+
+@app.get(
+    "/filter-options/paths",
+    description=(
+        "Distinct source paths in the searchable chunk corpus. Cursor pagination is not a "
+        "database snapshot; reset the cursor whenever search or scope changes."
+    ),
+)
+def filter_option_paths(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+    cursor: str | None = Query(
+        default=None,
+        min_length=1,
+        description="Last returned source path; not length-capped to preserve stored text keys.",
+    ),
+    search: str | None = Query(default=None, min_length=1, max_length=128),
+    repo: str | None = Query(default=None, min_length=1, max_length=MAX_REPOSITORY_FILTER_LENGTH),
+    doc_type: Literal["doc", "code", "issue", "incident"] | None = None,
+):
+    _reject_repeated_discovery_parameters(
+        request, ("limit", "cursor", "search", "repo", "doc_type")
+    )
+    cursor = _validate_discovery_text("cursor", cursor)
+    search = _validate_discovery_text("search", search)
+    repo = _validate_discovery_text("repo", repo)
+    try:
+        return source_filter_options.list_source_paths(
+            limit=limit,
+            cursor_value=cursor,
+            search=search,
+            repo=repo,
+            doc_type=doc_type,
+        )
+    except Exception as exc:
+        logger.exception("Source path filter option discovery failed")
+        raise HTTPException(
+            status_code=500, detail="Source path filter options could not be loaded"
+        ) from exc
 
 
 @app.get("/sources/{chunk_id}")
@@ -322,25 +440,31 @@ def chat(request: ChatRequest):
         conversation_id = history_store.ensure_conversation(request.conversation_id, request.question)
         history = history_store.get_history(conversation_id)
         effective_question = rewrite_followup(get_llm_client(), request.question, history) if history else request.question
+        applied_filters = request.filters.model_dump(exclude_none=True) if request.filters else {}
         retrieved = search_chunks(
             effective_question,
             request.top_k,
             embedding_client,
             mode=request.mode,
-            filters=request.filters.model_dump(exclude_none=True) if request.filters else {},
+            filters=applied_filters,
         )
         context_rows, context_truncated = prepare_context(retrieved)
         threshold = ABSTENTION_THRESHOLDS.get(request.mode)
         top_score = finite_similarity(retrieved[0].get("similarity")) if retrieved else None
         abstention_enabled = chat_abstention_enabled()
+        scoped_no_hit = _scoped_no_hit_answer(applied_filters, retrieved)
         threshold_rejected = bool(
-            abstention_enabled
+            scoped_no_hit is None
+            and abstention_enabled
             and threshold is not None
             and (top_score is None or top_score < threshold)
         )
-        if threshold_rejected:
+        if scoped_no_hit is not None:
+            answer = scoped_no_hit
+            model_insufficient = None
+        elif threshold_rejected:
             answer = ChatAnswer(
-                answer="The retrieved evidence is below the configured confidence threshold.",
+                answer=SIMILARITY_THRESHOLD_ABSTENTION_MESSAGE,
                 citations=[],
                 insufficient_evidence=True,
             )
@@ -354,14 +478,14 @@ def chat(request: ChatRequest):
         latency_ms = round((time.perf_counter() - started) * 1000, 3)
         history_store.save_exchange(
             conversation_id, request.question, answer.answer, answer.citations,
-            public_sources(context_rows), int(latency_ms), request.mode,
-            answer.insufficient_evidence,
+            public_sources(context_rows, request.mode), int(latency_ms), request.mode,
+            answer.insufficient_evidence, filters=applied_filters,
         )
         return {
             "answer": answer.answer,
             "citations": answer.citations,
             "insufficient_evidence": answer.insufficient_evidence,
-            "sources": public_sources(context_rows),
+            "sources": public_sources(context_rows, request.mode),
             "latency_ms": latency_ms,
             "conversation_id": conversation_id,
             "rewritten_query": effective_question if effective_question != request.question else None,
@@ -377,7 +501,7 @@ def chat(request: ChatRequest):
             "config": {
                 "mode": request.mode,
                 "top_k": request.top_k,
-                "filters": request.filters.model_dump(exclude_none=True) if request.filters else {},
+                "filters": applied_filters,
                 "provider": get_llm_provider_name(),
                 "model": get_llm_model_name(),
             },
@@ -442,25 +566,31 @@ async def chat_stream(request: ChatRequest):
             conversation_id = history_store.ensure_conversation(request.conversation_id, request.question)
             history = history_store.get_history(conversation_id)
             effective_question = rewrite_followup(get_llm_client(), request.question, history) if history else request.question
+            applied_filters = request.filters.model_dump(exclude_none=True) if request.filters else {}
             retrieved = search_chunks(
                 effective_question,
                 request.top_k,
                 embedding_client,
                 mode=request.mode,
-                filters=request.filters.model_dump(exclude_none=True) if request.filters else {},
+                filters=applied_filters,
             )
             context_rows, context_truncated = prepare_context(retrieved)
             threshold = ABSTENTION_THRESHOLDS.get(request.mode)
             top_score = finite_similarity(retrieved[0].get("similarity")) if retrieved else None
             abstention_enabled = chat_abstention_enabled()
+            scoped_no_hit = _scoped_no_hit_answer(applied_filters, retrieved)
             threshold_rejected = bool(
-                abstention_enabled and threshold is not None
+                scoped_no_hit is None
+                and abstention_enabled and threshold is not None
                 and (top_score is None or top_score < threshold)
             )
             model_insufficient = None
-            if threshold_rejected:
+            if scoped_no_hit is not None:
+                answer = scoped_no_hit
+                yield _sse("token", {"token": answer.answer})
+            elif threshold_rejected:
                 answer = ChatAnswer(
-                    answer="The retrieved evidence is below the configured confidence threshold.",
+                    answer=SIMILARITY_THRESHOLD_ABSTENTION_MESSAGE,
                     citations=[], insufficient_evidence=True,
                 )
                 yield _sse("token", {"token": answer.answer})
@@ -507,7 +637,7 @@ async def chat_stream(request: ChatRequest):
             final = {
                 "citations": answer.citations,
                 "insufficient_evidence": answer.insufficient_evidence,
-                "sources": public_sources(context_rows),
+                "sources": public_sources(context_rows, request.mode),
                 "latency_ms": round((time.perf_counter() - started) * 1000, 3),
                 "context_truncated": context_truncated,
                 "abstention": {
@@ -519,14 +649,15 @@ async def chat_stream(request: ChatRequest):
                     "final_abstained": answer.insufficient_evidence,
                 },
                 "config": {"mode": request.mode, "top_k": request.top_k,
+                           "filters": applied_filters,
                            "provider": get_llm_provider_name(), "model": get_llm_model_name()},
                 "conversation_id": conversation_id,
                 "rewritten_query": effective_question if effective_question != request.question else None,
             }
             history_store.save_exchange(
                 conversation_id, request.question, answer.answer, answer.citations,
-                public_sources(context_rows), int(final["latency_ms"]), request.mode,
-                answer.insufficient_evidence,
+                public_sources(context_rows, request.mode), int(final["latency_ms"]), request.mode,
+                answer.insufficient_evidence, filters=applied_filters,
             )
             yield _sse("final", final)
         except LLMNotConfigured as exc:

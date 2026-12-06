@@ -373,7 +373,7 @@ def _configure_native_endpoint(monkeypatch, provider):
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "conversation-fixture")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
     return saved
 
 
@@ -476,7 +476,7 @@ async def test_asgi_disconnect_cancels_native_stream_without_saving_exchange(mon
                 closed.set()
 
     _configure_native_endpoint(monkeypatch, Provider())
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
     response = await main.chat_stream(main.ChatRequest(question="Question?", mode="keyword_or"))
     request_delivered = False
 

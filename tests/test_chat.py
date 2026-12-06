@@ -101,7 +101,7 @@ def test_chat_route_returns_only_mapped_citations(monkeypatch):
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
 
     result = main.chat(main.ChatRequest(question="What is returned?", mode="keyword_or"))
 
@@ -129,7 +129,7 @@ async def test_stream_chat_persists_requested_retrieval_mode_and_final_evidence_
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
 
     response = await main.chat_stream(main.ChatRequest(question="Question?", mode="keyword_identifier"))
     events = [chunk async for chunk in response.body_iterator]
@@ -159,7 +159,7 @@ async def test_normal_and_streaming_chat_return_consistent_final_answer_fields(m
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
 
     request = main.ChatRequest(question="Question?", mode="keyword_or")
     normal = main.chat(request)
@@ -198,7 +198,7 @@ def test_chat_threshold_abstention_is_opt_in(monkeypatch):
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
     monkeypatch.setenv("CHAT_ABSTENTION_ENABLED", "true")
 
     result = main.chat(main.ChatRequest(question="What is unsupported?"))
@@ -208,6 +208,70 @@ def test_chat_threshold_abstention_is_opt_in(monkeypatch):
     assert result["abstention"]["model_insufficient_evidence"] is None
     assert result["citations"] == []
     assert saved[0][-1] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+@pytest.mark.parametrize("streaming", [False, True], ids=["normal", "streaming"])
+async def test_similarity_threshold_abstention_uses_retrieval_terminology(mode, streaming, monkeypatch):
+    threshold = main.ABSTENTION_THRESHOLDS[mode]
+    retrieved = [{
+        "chunk_id": "c1", "source_path": "x.py", "text": "x",
+        "similarity": threshold - 0.01,
+    }]
+
+    class MustNotCallLLM:
+        def __call__(self):
+            raise AssertionError("threshold rejection must skip answer generation")
+
+    monkeypatch.setenv("CHAT_ABSTENTION_ENABLED", "true")
+    monkeypatch.setenv("EIH_TEST_STUB_LLM", "0")
+    monkeypatch.setenv("LLM_BASE_URL", "https://provider.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
+    monkeypatch.setattr(main, "embedding_client", object())
+    monkeypatch.setattr(main, "search_chunks", lambda *args, **kwargs: retrieved)
+    monkeypatch.setattr(main, "get_llm_client", MustNotCallLLM())
+    monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
+    saved = []
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
+
+    request = main.ChatRequest(question="Question?", mode=mode)
+    if streaming:
+        response = await main.chat_stream(request)
+        frames = [part async for part in response.body_iterator]
+        frames = [part.decode() if isinstance(part, bytes) else part for part in frames]
+        final = next(
+            json.loads(line.removeprefix("data: "))
+            for frame in frames if frame.startswith("event: final")
+            for line in frame.splitlines() if line.startswith("data: ")
+        )
+        answer_text = "".join(
+            json.loads(line.removeprefix("data: "))["token"]
+            for frame in frames if frame.startswith("event: token")
+            for line in frame.splitlines() if line.startswith("data: ")
+        )
+    else:
+        final = main.chat(request)
+        answer_text = final["answer"]
+
+    expected_phrase = "retrieval similarity threshold"
+    assert expected_phrase in answer_text.lower()
+    assert final["insufficient_evidence"] is True
+    assert final["abstention"]["threshold_rejected"] is True
+    assert final["abstention"]["threshold"] == threshold
+    assert saved[0][2] == answer_text
+    assert expected_phrase in saved[0][2].lower()
+    assert "confidence" not in answer_text.lower()
+
+
+def test_scoped_no_hit_wording_is_not_changed():
+    answer = main._scoped_no_hit_answer({"repo": "missing"}, [])
+    assert answer.answer == (
+        "No matching evidence was found within the selected source filters. "
+        "Try changing or clearing the filters to broaden your search."
+    )
+    assert answer.insufficient_evidence is True
 
 
 @pytest.mark.anyio
@@ -230,7 +294,7 @@ async def test_invalid_top_similarity_abstains_consistently(invalid_score, strea
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
 
     request = main.ChatRequest(question="Question?", mode="vector")
     if streaming:
@@ -269,7 +333,7 @@ async def test_finite_similarity_keeps_existing_threshold_behavior(score, expect
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
 
     request = main.ChatRequest(question="Question?", mode="vector")
     if streaming:
@@ -304,7 +368,7 @@ def test_normal_chat_persists_false_when_answer_has_sufficient_evidence(monkeypa
     monkeypatch.setattr(main.history_store, "ensure_conversation", lambda *_: "00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(main.history_store, "get_history", lambda *_: [])
     saved = []
-    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args: saved.append(args))
+    monkeypatch.setattr(main.history_store, "save_exchange", lambda *args, **kwargs: saved.append(args))
 
     result = main.chat(main.ChatRequest(question="Question?", mode="keyword_or"))
 
