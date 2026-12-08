@@ -11,11 +11,14 @@ from evaluation.staging import (
     resolve_staging_database,
     run_read_only_preflight,
     validate_answer_provider_config,
+    validate_staging_identity_marker,
     verify_database_identity,
+    verify_staging_project_identity,
 )
 
 
 PROJECT_REF = "mwkbmmtispqsqykfajiq"
+IDENTITY_MARKER = "A" * 43
 PASSWORD = "synthetic%21password"
 DIRECT_URL = (
     f"postgresql://postgres:{PASSWORD}@db.{PROJECT_REF}.supabase.co:5432/postgres"
@@ -59,6 +62,16 @@ def test_accepts_authorized_direct_and_session_pooler_formats():
 def test_rejects_wrong_or_ambiguous_staging_database_urls(url):
     with pytest.raises(StagingConfigurationError):
         resolve_staging_database({"EIH_STAGING_DATABASE_URL": url})
+
+
+def test_rejects_production_database_target():
+    production_url = (
+        f"postgresql://postgres:{PASSWORD}@db.production-project.supabase.co:5432/postgres"
+    )
+    with pytest.raises(StagingConfigurationError):
+        resolve_staging_database(
+            {"EIH_STAGING_DATABASE_URL": production_url}
+        )
 
 
 @pytest.mark.parametrize(
@@ -191,18 +204,70 @@ def test_authenticated_tls_identity_must_match_validated_endpoint():
     verify_database_identity(
         pooler,
         database="postgres",
-        session_user=f"postgres.{PROJECT_REF}",
-        current_user=f"postgres.{PROJECT_REF}",
+        session_user="postgres",
+        current_user="postgres",
         client_tls_version="TLSv1.3",
     )
     with pytest.raises(StagingPreflightError):
         verify_database_identity(
             pooler,
             database="postgres",
-            session_user="postgres",
-            current_user="postgres",
+            session_user="production_role",
+            current_user="production_role",
             client_tls_version="TLSv1.3",
         )
+
+
+def test_pooler_role_is_not_project_identity_evidence():
+    pooler = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    verify_database_identity(
+        pooler,
+        database="postgres",
+        session_user="postgres",
+        current_user="postgres",
+        client_tls_version="TLSv1.3",
+    )
+
+    with pytest.raises(StagingPreflightError, match="project identity marker"):
+        verify_staging_project_identity(
+            project_name="engineering-hub-staging",
+            project_ref=PROJECT_REF,
+            marker="B" * 43,
+            expected_marker=IDENTITY_MARKER,
+        )
+
+
+@pytest.mark.parametrize(
+    ("project_name", "project_ref", "marker"),
+    [
+        ("wrong-project", PROJECT_REF, IDENTITY_MARKER),
+        ("engineering-hub-staging", "production-project-ref", IDENTITY_MARKER),
+        ("engineering-hub-staging", PROJECT_REF, "B" * 43),
+        ("engineering-hub-staging", PROJECT_REF, None),
+    ],
+)
+def test_project_identity_marker_rejects_missing_or_incorrect_evidence(
+    project_name, project_ref, marker
+):
+    with pytest.raises(StagingPreflightError, match="project identity marker"):
+        verify_staging_project_identity(
+            project_name=project_name,
+            project_ref=project_ref,
+            marker=marker,
+            expected_marker=IDENTITY_MARKER,
+        )
+
+
+def test_project_identity_marker_requires_a_generated_32_byte_token():
+    assert validate_staging_identity_marker(
+        {"EIH_STAGING_IDENTITY_MARKER": IDENTITY_MARKER}
+    ) == IDENTITY_MARKER
+
+    for marker in ("", "short", "A" * 42, "A" * 44, "A" * 42 + "!"):
+        with pytest.raises(StagingConfigurationError, match="32-byte"):
+            validate_staging_identity_marker(
+                {"EIH_STAGING_IDENTITY_MARKER": marker}
+            )
 
 
 class FakeCursor:
@@ -216,10 +281,12 @@ class FakeCursor:
         self.identity = identity
         self.tls = tls
         self.executed = []
+        self.executed_parameters = []
         self.current = None
 
     def execute(self, query, parameters=None):
         self.executed.append(query)
+        self.executed_parameters.append(parameters)
         if query == "BEGIN READ ONLY":
             self.current = None
         elif query == "SHOW transaction_read_only":
@@ -228,6 +295,13 @@ class FakeCursor:
             self.current = self.identity
         elif "pg_stat_ssl" in query:
             self.current = self.tls
+        elif "eih_staging_identity.project_identity" in query:
+            identity_query = (
+                "SELECT project_name, project_ref, marker "
+                "FROM eih_staging_identity.project_identity "
+                "WHERE identity_key = %s"
+            )
+            self.current = self.rows[identity_query]
         elif "information_schema.columns" in query:
             self.current = self.rows[query]
         else:
@@ -277,6 +351,13 @@ class FakeConnection:
 
 def _preflight_rows():
     return {
+        "SELECT project_name, project_ref, marker "
+        "FROM eih_staging_identity.project_identity "
+        "WHERE identity_key = %s": (
+            "engineering-hub-staging",
+            PROJECT_REF,
+            IDENTITY_MARKER,
+        ),
         "SELECT to_regclass('public.documents'), to_regclass('public.chunks'), "
         "to_regclass('public.eval_runs')": (
             "public.documents",
@@ -372,6 +453,8 @@ def test_preflight_uses_client_tls_when_server_tls_metadata_is_missing(
     monkeypatch, url, expected_user, tls_scope, pooler_tls
 ):
     target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": url})
+    if target.endpoint_kind == "session_pooler":
+        expected_user = "postgres"
     connection = FakeConnection(
         _preflight_rows(),
         identity=("postgres", expected_user, expected_user),
@@ -381,6 +464,8 @@ def test_preflight_uses_client_tls_when_server_tls_metadata_is_missing(
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("EIH_STAGING_DATABASE_URL", url)
     monkeypatch.setenv("DATABASE_URL", url)
+    if target.endpoint_kind == "session_pooler":
+        monkeypatch.setenv("EIH_STAGING_IDENTITY_MARKER", IDENTITY_MARKER)
 
     report = run_read_only_preflight(
         target,
@@ -392,7 +477,78 @@ def test_preflight_uses_client_tls_when_server_tls_metadata_is_missing(
     assert report["server_tls_metadata"] is None
     assert report["tls_scope"] == tls_scope
     assert report["pooler_to_database_tls"] == pooler_tls
+    assert IDENTITY_MARKER not in repr(report)
+    if target.endpoint_kind == "session_pooler":
+        marker_query = next(
+            index
+            for index, query in enumerate(connection.cursor_instance.executed)
+            if "eih_staging_identity.project_identity" in query
+        )
+        assert connection.cursor_instance.executed_parameters[marker_query] == (
+            "project",
+        )
+        assert IDENTITY_MARKER not in connection.cursor_instance.executed[marker_query]
     assert connection.rolled_back is True
+
+
+@pytest.mark.parametrize(
+    "identity_row",
+    [
+        None,
+        ("production", PROJECT_REF, IDENTITY_MARKER),
+        ("engineering-hub-staging", "production-project-ref", IDENTITY_MARKER),
+        ("engineering-hub-staging", PROJECT_REF, "B" * 43),
+    ],
+)
+def test_pooler_preflight_fails_closed_without_matching_project_marker(
+    monkeypatch, identity_row
+):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    rows = _preflight_rows()
+    rows[
+        "SELECT project_name, project_ref, marker "
+        "FROM eih_staging_identity.project_identity "
+        "WHERE identity_key = %s"
+    ] = identity_row
+    connection = FakeConnection(
+        rows,
+        identity=("postgres", "postgres", "postgres"),
+    )
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", POOLER_URL)
+    monkeypatch.setenv("DATABASE_URL", POOLER_URL)
+    monkeypatch.setenv("EIH_STAGING_IDENTITY_MARKER", IDENTITY_MARKER)
+
+    with pytest.raises(StagingPreflightError, match="project identity marker"):
+        run_read_only_preflight(
+            target,
+            [{"expected_sources": ["docs/known.md"]}],
+            connection_factory=lambda: connection,
+        )
+
+    assert connection.rolled_back is True
+    assert not any(
+        "to_regclass" in query
+        for query in connection.cursor_instance.executed
+    )
+
+
+def test_pooler_preflight_requires_marker_before_connecting(monkeypatch):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    calls = []
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", POOLER_URL)
+    monkeypatch.setenv("DATABASE_URL", POOLER_URL)
+    monkeypatch.delenv("EIH_STAGING_IDENTITY_MARKER", raising=False)
+
+    with pytest.raises(StagingConfigurationError, match="EIH_STAGING_IDENTITY_MARKER"):
+        run_read_only_preflight(
+            target,
+            [],
+            connection_factory=lambda: calls.append("connect"),
+        )
+
+    assert calls == []
 
 
 @pytest.mark.parametrize("client_tls_version", [None, "TLSv1.1"])

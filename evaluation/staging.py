@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import math
 import os
@@ -15,13 +16,16 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 
 AUTHORIZED_PROJECT_REF = "mwkbmmtispqsqykfajiq"
+AUTHORIZED_PROJECT_NAME = "engineering-hub-staging"
 STAGING_DATABASE_URL_ENV = "EIH_STAGING_DATABASE_URL"
+STAGING_IDENTITY_MARKER_ENV = "EIH_STAGING_IDENTITY_MARKER"
 STAGING_FLAG = "--staging"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 QUESTIONS_FILE = PROJECT_ROOT / "evaluation" / "questions.json"
 _POOLER_HOST = re.compile(
     r"aws-[0-9]+-[a-z0-9]+(?:-[a-z0-9]+)*\.pooler\.supabase\.com\Z"
 )
+_IDENTITY_MARKER = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 _CONNECTION_OVERRIDES = (
     "PGHOST",
     "PGHOSTADDR",
@@ -338,10 +342,42 @@ def verify_database_identity(
         raise StagingPreflightError(
             "Authenticated database name does not match the staging target contract"
         )
-    expected_user = target.username
+    expected_user = (
+        "postgres" if target.endpoint_kind == "session_pooler" else target.username
+    )
     if session_user != expected_user or current_user != expected_user:
         raise StagingPreflightError(
-            "Authenticated database role does not match the validated target username"
+            "Authenticated database role does not match the endpoint role contract"
+        )
+
+
+def validate_staging_identity_marker(
+    environ: Optional[Mapping[str, str]] = None,
+) -> str:
+    env = os.environ if environ is None else environ
+    marker = env.get(STAGING_IDENTITY_MARKER_ENV, "")
+    if not _IDENTITY_MARKER.fullmatch(marker):
+        raise StagingConfigurationError(
+            f"{STAGING_IDENTITY_MARKER_ENV} must be a 32-byte URL-safe identity marker"
+        )
+    return marker
+
+
+def verify_staging_project_identity(
+    *,
+    project_name: str,
+    project_ref: str,
+    marker: str,
+    expected_marker: str,
+) -> None:
+    if (
+        project_name != AUTHORIZED_PROJECT_NAME
+        or project_ref != AUTHORIZED_PROJECT_REF
+        or not isinstance(marker, str)
+        or not hmac.compare_digest(marker, expected_marker)
+    ):
+        raise StagingPreflightError(
+            "Staging project identity marker is missing or does not match the authorized project"
         )
 
 
@@ -366,6 +402,11 @@ def run_read_only_preflight(
         raise StagingConfigurationError(
             "Preflight target differs from the validated staging configuration"
         )
+    expected_identity_marker = (
+        validate_staging_identity_marker()
+        if target.endpoint_kind == "session_pooler"
+        else None
+    )
     if connection_factory is None:
         from backend.db import get_connection
 
@@ -412,6 +453,25 @@ def run_read_only_preflight(
             current_user=current_user,
             client_tls_version=client_tls_version,
         )
+        if expected_identity_marker is not None:
+            cursor.execute(
+                "SELECT project_name, project_ref, marker "
+                "FROM eih_staging_identity.project_identity "
+                "WHERE identity_key = %s",
+                ("project",),
+            )
+            project_identity = cursor.fetchone()
+            if project_identity is None:
+                raise StagingPreflightError(
+                    "Staging project identity marker is missing or does not match the authorized project"
+                )
+            project_name, project_ref, marker = project_identity
+            verify_staging_project_identity(
+                project_name=project_name,
+                project_ref=project_ref,
+                marker=marker,
+                expected_marker=expected_identity_marker,
+            )
 
         cursor.execute(
             "SELECT to_regclass('public.documents'), to_regclass('public.chunks'), "
@@ -520,9 +580,15 @@ def run_read_only_preflight(
             "ready": True,
             "endpoint_kind": target.endpoint_kind,
             "configured_project_ref": AUTHORIZED_PROJECT_REF,
+            "project_name": AUTHORIZED_PROJECT_NAME,
             "identity_evidence": (
-                "Validated endpoint hostname, certificate-verified TLS, "
-                "and authenticated database/user identity matched."
+                "Validated endpoint hostname, certificate-verified client TLS, "
+                "authenticated database role, and "
+                + (
+                    "manually provisioned project identity marker matched."
+                    if expected_identity_marker is not None
+                    else "direct endpoint and database identity matched."
+                )
             ),
             "identity_limitation": (
                 "This evidence does not independently attest a Supabase project "

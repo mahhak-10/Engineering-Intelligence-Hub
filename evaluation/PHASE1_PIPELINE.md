@@ -66,12 +66,54 @@ metadata; a missing row does not establish client TLS. For a direct endpoint,
 the client TLS socket terminates at PostgreSQL. For a session pooler, it verifies
 the client-to-pooler connection; PostgreSQL-side TLS metadata describes the
 separate pooler-to-database leg, which this client cannot independently verify.
-Session pooler verification also requires the authenticated role to expose the
-project-qualified username. If PostgreSQL does not expose that identity,
-preflight fails closed. PostgreSQL does not return an independently verifiable
-Supabase project reference, so even successful endpoint/TLS/role checks are
-evidence, not an absolute project-identity attestation. Do not proceed if
-independent staging identity remains uncertain.
+The session-pooler username `postgres.<project-ref>` is a Supavisor routing
+identifier; PostgreSQL may report the authenticated database role as the
+underlying `postgres` role instead. The guard validates the routing username
+and pooler host, then requires `session_user` and `current_user` to be exactly
+`postgres`. Because that generic role does not identify a Supabase project,
+pooler preflight additionally requires a manually provisioned project marker
+and a matching 32-byte random `EIH_STAGING_IDENTITY_MARKER`. Missing or
+mismatched marker data fails closed. PostgreSQL does not return an independently
+verifiable Supabase project reference, so this marker is an independent
+configuration check, not a cryptographic attestation from Supabase. Direct
+connections continue to require their project-specific hostname and
+authenticated `postgres` role.
+
+For session-pooler setup only, generate a unique marker for this staging
+environment (for example with Python `secrets.token_urlsafe(32)`). Set it in
+the evaluation process as `EIH_STAGING_IDENTITY_MARKER`, and manually run the
+following SQL in the authorized staging project's Supabase SQL Editor, replacing
+`<GENERATED_MARKER>` with that exact value. Do not run this SQL against
+production, commit the marker, or print it in logs:
+
+```sql
+CREATE SCHEMA eih_staging_identity AUTHORIZATION postgres;
+REVOKE ALL ON SCHEMA eih_staging_identity FROM PUBLIC;
+CREATE TABLE eih_staging_identity.project_identity (
+    identity_key text PRIMARY KEY CHECK (identity_key = 'project'),
+    project_name text NOT NULL CHECK (project_name = 'engineering-hub-staging'),
+    project_ref text NOT NULL CHECK (project_ref = 'mwkbmmtispqsqykfajiq'),
+    marker text NOT NULL CHECK (marker ~ '^[A-Za-z0-9_-]{43}$')
+);
+ALTER TABLE eih_staging_identity.project_identity OWNER TO postgres;
+REVOKE ALL ON TABLE eih_staging_identity.project_identity FROM PUBLIC;
+GRANT USAGE ON SCHEMA eih_staging_identity TO postgres;
+GRANT SELECT ON TABLE eih_staging_identity.project_identity TO postgres;
+INSERT INTO eih_staging_identity.project_identity
+    (identity_key, project_name, project_ref, marker)
+VALUES
+    ('project', 'engineering-hub-staging', 'mwkbmmtispqsqykfajiq', '<GENERATED_MARKER>');
+```
+
+The marker is readable only by `postgres` (and database superusers); the
+preflight reads it inside its existing read-only transaction and never returns
+the marker in its report. It protects against accidental wrong-project
+routing/configuration when staging and production markers differ. It does not
+protect against an operator or compromised credential with `postgres`
+superuser access, nor against deliberate copying of the marker into another
+project. PostgreSQL does not provide an independently verifiable project
+attestation through this connection, so retain the Dashboard host/username
+check and do not proceed if project identity remains uncertain.
 
 The PowerShell orchestration script accepts `-Staging`; it runs this preflight
 before its existing read-only row-count check and propagates `--staging` to
