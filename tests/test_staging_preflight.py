@@ -1,6 +1,7 @@
 import os
 import ssl
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -244,6 +245,11 @@ def test_pooler_role_is_not_project_identity_evidence():
         ("engineering-hub-staging", "production-project-ref", IDENTITY_MARKER),
         ("engineering-hub-staging", PROJECT_REF, "B" * 43),
         ("engineering-hub-staging", PROJECT_REF, None),
+        ("engineering-hub-staging", PROJECT_REF, b"A" * 43),
+        ("engineering-hub-staging", PROJECT_REF, 43),
+        ("engineering-hub-staging", PROJECT_REF, "A" * 42),
+        ("engineering-hub-staging", PROJECT_REF, "A" * 42 + "!"),
+        ("engineering-hub-staging", PROJECT_REF, "A" * 42 + "\u00e9"),
     ],
 )
 def test_project_identity_marker_rejects_missing_or_incorrect_evidence(
@@ -287,7 +293,7 @@ class FakeCursor:
     def execute(self, query, parameters=None):
         self.executed.append(query)
         self.executed_parameters.append(parameters)
-        if query == "BEGIN READ ONLY":
+        if query == "SET TRANSACTION READ ONLY":
             self.current = None
         elif query == "SHOW transaction_read_only":
             self.current = ("on",)
@@ -349,8 +355,8 @@ class FakeConnection:
         self.closed = True
 
 
-def _preflight_rows():
-    return {
+def _preflight_rows(row_type=tuple):
+    rows = {
         "SELECT project_name, project_ref, marker "
         "FROM eih_staging_identity.project_identity "
         "WHERE identity_key = %s": (
@@ -401,11 +407,18 @@ def _preflight_rows():
             ("docs/known.md",)
         ],
     }
+    if row_type is list:
+        for query, result in rows.items():
+            rows[query] = (
+                tuple(map(list, result)) if isinstance(result, list) else list(result)
+            )
+    return rows
 
 
-def test_read_only_preflight_checks_schema_corpus_and_rolls_back(monkeypatch):
+@pytest.mark.parametrize("row_type", [tuple, list])
+def test_read_only_preflight_checks_schema_corpus_and_rolls_back(monkeypatch, row_type):
     target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
-    connection = FakeConnection(_preflight_rows())
+    connection = FakeConnection(_preflight_rows(row_type))
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
     monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
@@ -425,11 +438,120 @@ def test_read_only_preflight_checks_schema_corpus_and_rolls_back(monkeypatch):
     assert report["server_tls_metadata"]["version"] == "TLSv1.3"
     assert connection.rolled_back is True
     assert connection.committed is False
+    assert connection.closed is True
+    assert connection.cursor_instance.executed[:2] == [
+        "SET TRANSACTION READ ONLY",
+        "SHOW transaction_read_only",
+    ]
     assert all(
-        query == "BEGIN READ ONLY"
+        query == "SET TRANSACTION READ ONLY"
         or query.startswith(("SHOW ", "SELECT "))
         for query in connection.cursor_instance.executed
     )
+
+
+@pytest.fixture
+def preflight_target(monkeypatch):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
+    monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
+    return resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
+
+
+def test_pg8000_sets_read_only_in_implicitly_opened_transaction(
+    monkeypatch, preflight_target
+):
+    from pg8000 import dbapi
+
+    calls = []
+
+    class StubTransport(dbapi.Connection):
+        def execute_simple(self, statement):
+            calls.append(statement)
+            if statement == "begin transaction":
+                self._transaction_status = dbapi.IN_TRANSACTION
+            if statement == "SHOW transaction_read_only":
+                return SimpleNamespace(rows=[["off"]], columns=["mode"])
+            return SimpleNamespace(rows=None)
+
+        def execute_unnamed(self, statement):
+            calls.append(statement)
+
+        def close(self):
+            calls.append("connection closed")
+
+    def initialize_transport(connection, *args, **kwargs):
+        connection._transaction_status = None
+
+    monkeypatch.setattr(dbapi.CoreConnection, "__init__", initialize_transport)
+    driver_connection = StubTransport("synthetic")
+    assert driver_connection.autocommit is False
+    from backend.db import StagingDatabaseConnection
+
+    connection = StagingDatabaseConnection(driver_connection, "TLSv1.3")
+    with pytest.raises(StagingPreflightError, match="transaction is not read-only"):
+        run_read_only_preflight(
+            preflight_target, [], connection_factory=lambda: connection
+        )
+    assert calls == [
+        "begin transaction",
+        "SET TRANSACTION READ ONLY",
+        "SHOW transaction_read_only",
+        "rollback",
+        "connection closed",
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure_operation",
+    ["database connection", "schema-column inspection", "transaction rollback"],
+)
+def test_unexpected_preflight_errors_are_sanitized(
+    monkeypatch, preflight_target, failure_operation
+):
+    connection = FakeConnection(_preflight_rows(list))
+    private_text = f"{DIRECT_URL} {PASSWORD} {IDENTITY_MARKER} ('private-parameter',)"
+
+    def fail():
+        raise TypeError(private_text)
+
+    factory = lambda: connection
+    if failure_operation == "database connection":
+        factory = fail
+    elif failure_operation == "schema-column inspection":
+        monkeypatch.setattr(connection.cursor_instance, "fetchall", fail)
+        monkeypatch.setattr(connection, "rollback", fail)
+    else:
+        monkeypatch.setattr(connection, "rollback", fail)
+
+    with pytest.raises(StagingPreflightError) as failure:
+        run_read_only_preflight(
+            preflight_target,
+            [{"expected_sources": ["docs/known.md"]}],
+            connection_factory=factory,
+        )
+    assert str(failure.value) == (
+        f"Read-only staging preflight failed during {failure_operation}: TypeError"
+    )
+    assert failure.value.__suppress_context__ is True
+    if failure_operation != "database connection":
+        assert connection.closed is True
+
+
+def test_cleanup_failure_preserves_intentional_validation_error(
+    monkeypatch, preflight_target
+):
+    connection = FakeConnection(_preflight_rows(), client_tls_version=None)
+
+    def fail_close():
+        raise OSError("private transport details")
+
+    monkeypatch.setattr(connection, "close", fail_close)
+    with pytest.raises(StagingPreflightError, match="Verified client TLS version"):
+        run_read_only_preflight(
+            preflight_target, [], connection_factory=lambda: connection
+        )
+    assert connection.rolled_back is True
 
 
 @pytest.mark.parametrize(
@@ -628,18 +750,19 @@ def test_read_only_preflight_stops_before_schema_checks_on_identity_failure(monk
     assert not any("to_regclass" in query for query in connection.cursor_instance.executed)
 
 
-def test_read_only_preflight_rejects_missing_required_table_columns(monkeypatch):
+@pytest.mark.parametrize("row_type", [tuple, list])
+def test_read_only_preflight_rejects_missing_required_table_columns(monkeypatch, row_type):
     target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": DIRECT_URL})
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("EIH_STAGING_DATABASE_URL", DIRECT_URL)
     monkeypatch.setenv("DATABASE_URL", DIRECT_URL)
-    rows = _preflight_rows()
+    rows = _preflight_rows(row_type)
     columns_query = next(
         query for query in rows if "information_schema.columns" in query
     )
-    rows[columns_query] = [
-        row for row in rows[columns_query] if row != ("eval_runs", "metrics")
-    ]
+    rows[columns_query] = type(rows[columns_query])(
+        row for row in rows[columns_query] if tuple(row) != ("eval_runs", "metrics")
+    )
     connection = FakeConnection(rows)
 
     with pytest.raises(StagingPreflightError, match="public.eval_runs.metrics"):
@@ -650,6 +773,7 @@ def test_read_only_preflight_rejects_missing_required_table_columns(monkeypatch)
         )
     assert connection.rolled_back is True
     assert connection.committed is False
+    assert connection.closed is True
 
 
 @pytest.mark.parametrize(

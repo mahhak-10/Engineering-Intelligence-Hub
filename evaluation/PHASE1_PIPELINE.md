@@ -54,11 +54,16 @@ gate, not proof of the database reached.
 
 Run `python -m evaluation.staging_preflight` from a clean committed tree after
 setting the staging URL in the process environment. The command performs
-`BEGIN READ ONLY`, requires an authenticated TLS session and matching database
+`SET TRANSACTION READ ONLY` as the first statement in the transaction opened
+by pg8000, verifies the resulting mode with `SHOW transaction_read_only`,
+requires an authenticated TLS session and matching database
 and role identity, then checks required tables, the vector extension, the
 384-dimensional embedding column, document/chunk counts, missing embeddings,
 benchmark expected-source coverage, and repository/document-type distributions.
 It always rolls back and never writes evaluation rows or modifies the database.
+Unexpected failures report a fixed operation label and an exception class,
+without raw driver error text or connection details. Cleanup failures fail the
+preflight and preserve any earlier failure.
 The client TLS version is captured from the TLS socket created by pg8000, whose
 verified SSL context requires the repository CA, hostname verification, and
 TLS 1.2 or newer. `pg_stat_ssl` is retained only as server-side diagnostic

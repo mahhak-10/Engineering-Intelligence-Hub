@@ -374,6 +374,7 @@ def verify_staging_project_identity(
         project_name != AUTHORIZED_PROJECT_NAME
         or project_ref != AUTHORIZED_PROJECT_REF
         or not isinstance(marker, str)
+        or not _IDENTITY_MARKER.fullmatch(marker)
         or not hmac.compare_digest(marker, expected_marker)
     ):
         raise StagingPreflightError(
@@ -414,6 +415,8 @@ def run_read_only_preflight(
 
     connection = None
     cursor = None
+    report = None
+    operation = "database connection"
     try:
         connection = connection_factory()
         client_tls_version = getattr(connection, "client_tls_version", None)
@@ -421,13 +424,15 @@ def run_read_only_preflight(
             raise StagingPreflightError(
                 "Verified client TLS version is unavailable or below TLS 1.2"
             )
+        operation = "read-only transaction verification"
         cursor = connection.cursor()
-        cursor.execute("BEGIN READ ONLY")
+        cursor.execute("SET TRANSACTION READ ONLY")
         cursor.execute("SHOW transaction_read_only")
         read_only_value = cursor.fetchone()[0]
         if read_only_value not in (True, "on", "ON"):
             raise StagingPreflightError("Database transaction is not read-only")
 
+        operation = "staging identity verification"
         cursor.execute(
             "SELECT current_database(), session_user, current_user"
         )
@@ -473,6 +478,7 @@ def run_read_only_preflight(
                 expected_marker=expected_identity_marker,
             )
 
+        operation = "schema-table inspection"
         cursor.execute(
             "SELECT to_regclass('public.documents'), to_regclass('public.chunks'), "
             "to_regclass('public.eval_runs')"
@@ -484,6 +490,7 @@ def run_read_only_preflight(
                 "or public.eval_runs is missing"
             )
 
+        operation = "schema-column inspection"
         columns_query = (
             "SELECT table_name, column_name FROM information_schema.columns "
             "WHERE table_schema = 'public' AND ("
@@ -495,7 +502,7 @@ def run_read_only_preflight(
             "('git_commit', 'mode', 'config', 'metrics', 'per_question'))"
             ")"
         )
-        available_columns = set(_rows(cursor, columns_query))
+        available_columns = {tuple(row) for row in _rows(cursor, columns_query)}
         required_columns = {
             ("documents", column)
             for column in ("source_path", "repo", "doc_type")
@@ -515,6 +522,7 @@ def run_read_only_preflight(
                 f"Required staging schema columns are missing: {missing_labels}"
             )
 
+        operation = "embedding metadata inspection"
         cursor.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
         extension = cursor.fetchone()
         if not extension:
@@ -531,6 +539,7 @@ def run_read_only_preflight(
                 "Chunk embedding column is missing or is not vector(384)"
             )
 
+        operation = "corpus inspection"
         cursor.execute("SELECT count(*) FROM public.documents")
         document_count = int(cursor.fetchone()[0])
         cursor.execute("SELECT count(*) FROM public.chunks")
@@ -576,7 +585,8 @@ def run_read_only_preflight(
                 f"({len(missing_sources)} expected sources missing: {sample})"
             )
 
-        return {
+        operation = "report construction"
+        report = {
             "ready": True,
             "endpoint_kind": target.endpoint_kind,
             "configured_project_ref": AUTHORIZED_PROJECT_REF,
@@ -630,18 +640,29 @@ def run_read_only_preflight(
         raise
     except Exception as exc:
         raise StagingPreflightError(
-            f"Read-only staging preflight failed: {type(exc).__name__}"
+            f"Read-only staging preflight failed during {operation}: {type(exc).__name__}"
         ) from None
     finally:
         if connection is not None:
-            try:
-                if cursor is not None:
-                    cursor.close()
-            finally:
+            cleanup_failure = None
+            for resource, method, operation in (
+                (cursor, "close", "cursor closure"),
+                (connection, "rollback", "transaction rollback"),
+                (connection, "close", "connection closure"),
+            ):
+                if resource is None:
+                    continue
                 try:
-                    connection.rollback()
-                finally:
-                    connection.close()
+                    getattr(resource, method)()
+                except Exception as exc:
+                    if cleanup_failure is None:
+                        cleanup_failure = (
+                            f"Read-only staging preflight failed during {operation}: "
+                            f"{type(exc).__name__}"
+                        )
+            if cleanup_failure is not None and report is not None:
+                raise StagingPreflightError(cleanup_failure) from None
+    return report
 
 
 def staging_preflight_main() -> int:
