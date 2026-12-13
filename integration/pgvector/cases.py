@@ -12,6 +12,38 @@ from unittest.mock import patch
 from boundary import connect, validate_environment
 
 
+# Exact catalog bytes supplied for the reviewed notification-only hook.
+WATCH_BODY = bytes.fromhex(
+    "0a4445434c4152450a2020636d64207265636f72643b0a20206f626a5f736368656d6120746578743b0a4245"
+    "47494e0a2020464f5220636d6420494e2053454c454354202a2046524f4d2070675f6576656e745f74726967"
+    "6765725f64646c5f636f6d6d616e647328290a20204c4f4f500a202020202d2d20747269676765727320616e"
+    "642072756c65732068617665206e6f20736368656d61206f66207468656972206f776e2028736368656d615f"
+    "6e616d65206973204e554c4c292c0a202020202d2d20736f207573652074686520736368656d61206f662074"
+    "6865207461626c6520746865792062656c6f6e6720746f0a202020206f626a5f736368656d61203a3d204341"
+    "53450a2020202020205748454e20636d642e6f626a6563745f7479706520494e20282774726967676572272c"
+    "202772756c6527290a20202020202020205448454e202870675f6964656e746966795f6f626a6563745f6173"
+    "5f6164647265737328636d642e636c61737369642c20636d642e6f626a69642c20636d642e6f626a73756269"
+    "6429292e6f626a6563745f6e616d65735b315d0a202020202020454c534520636d642e736368656d615f6e61"
+    "6d650a20202020454e443b0a0a20202020494620636d642e636f6d6d616e645f74616720494e20280a202020"
+    "2020202743524541544520534348454d41272c2027414c54455220534348454d41270a202020202c20274352"
+    "45415445205441424c45272c2027435245415445205441424c45204153272c202753454c45435420494e544f"
+    "272c2027414c544552205441424c45270a202020202c202743524541544520464f524549474e205441424c45"
+    "272c2027414c54455220464f524549474e205441424c45270a202020202c2027435245415445205649455727"
+    "2c2027414c5445522056494557270a202020202c2027435245415445204d4154455249414c495a4544205649"
+    "4557272c2027414c544552204d4154455249414c495a45442056494557270a202020202c2027435245415445"
+    "2046554e4354494f4e272c2027414c5445522046554e4354494f4e270a202020202c20274352454154452054"
+    "524947474552270a202020202c20274352454154452054595045272c2027414c5445522054595045270a2020"
+    "20202c20274352454154452052554c45270a202020202c2027434f4d4d454e54270a20202020290a20202020"
+    "2d2d20646f6e2774206e6f7469667920696e2063617365206f66204352454154452054454d50207461626c65"
+    "206f72206f74686572206f626a656374732063726561746564206f6e2070675f74656d700a202020202d2d20"
+    "616c736f206578636c75646520616e79206f626a6563747320696e7369646520537570616261736520736368"
+    "656d61730a20202020414e4420434f414c45534345286f626a5f736368656d612c20272729204e4f5420494e"
+    "20282770675f74656d70272c202761757468272c20277265616c74696d65272c20275f7265616c74696d6527"
+    "2c202773746f7261676527290a202020205448454e0a2020202020204e4f544946592070677273742c202772"
+    "656c6f616420736368656d61273b0a20202020454e442049463b0a2020454e44204c4f4f503b0a454e443b20"
+).decode("utf-8")
+
+
 def require_fixture():
     validate_environment(
         os.environ, socket.gethostname(), Path("/proc/net/route").read_text(),
@@ -67,10 +99,10 @@ class IntegrationCases(unittest.TestCase):
     def embed(self, texts):
         return [self.vector.copy() for _ in texts]
 
-    def publish(self, cursor, rows=None):
+    def publish(self, cursor, rows=None, *, vector_schema="extensions"):
         self.pub.publish_absent(
             cursor, self.publication, self.prepared if rows is None else rows,
-            "extensions", ddl_hooks=self.pub.inspect_ddl_hooks(cursor),
+            vector_schema, ddl_hooks=self.pub.inspect_ddl_hooks(cursor),
         )
 
     def seed(self):
@@ -78,11 +110,11 @@ class IntegrationCases(unittest.TestCase):
             self.publish(cursor)
             connection.commit()
 
-    def verify(self, cursor):
+    def verify(self, cursor, *, vector_schema="extensions"):
         state = self.pub.inspect_destination(cursor, self.publication)
         if state["kind"] != "complete":
             raise self.pub.PublicationError("Fixture publication failed structural verification")
-        self.pub.verify_expected_embeddings(cursor, self.publication, self.prepared, "extensions")
+        self.pub.verify_expected_embeddings(cursor, self.publication, self.prepared, vector_schema)
         return state
 
     def run_verified(self, action):
@@ -285,6 +317,67 @@ class IntegrationCases(unittest.TestCase):
                 self.publish(cursor)
             cursor.execute("SELECT id FROM public.fixture_sentinel ORDER BY id")
             self.assertEqual([tuple(row) for row in cursor.fetchall()], [(1,)])
+
+    def install_reviewed_watch(self, cursor):
+        cursor.execute("CREATE ROLE supabase_admin SUPERUSER NOLOGIN")
+        cursor.execute(f"""
+            CREATE FUNCTION extensions.pgrst_ddl_watch() RETURNS event_trigger
+            LANGUAGE plpgsql SECURITY INVOKER SET search_path TO ''
+            AS $reviewed${WATCH_BODY}$reviewed$
+        """)
+        cursor.execute("ALTER FUNCTION extensions.pgrst_ddl_watch() OWNER TO supabase_admin")
+        cursor.execute("""
+            CREATE EVENT TRIGGER pgrst_ddl_watch ON ddl_command_end
+            EXECUTE FUNCTION extensions.pgrst_ddl_watch()
+        """)
+        cursor.execute("ALTER EVENT TRIGGER pgrst_ddl_watch OWNER TO supabase_admin")
+
+    def test_reviewed_supabase_hook_allows_publication_then_rollback(self):
+        with session("fixture_admin") as (_, cursor):
+            cursor.execute("ALTER EXTENSION vector SET SCHEMA public")
+            self.install_reviewed_watch(cursor)
+            cursor.execute("SET LOCAL ROLE fixture_owner")
+            cursor.execute("SET LOCAL search_path = pg_catalog, pg_temp")
+            reviewed = self.pub.inspect_ddl_hooks(cursor)
+            self.assertEqual(reviewed["recognized"], ["pgrst_ddl_watch"])
+            self.assertEqual(reviewed["relevant_enabled"], 0)
+            self.publish(cursor, vector_schema="public")
+            self.verify(cursor, vector_schema="public")
+            cursor.execute("SELECT id FROM public.fixture_sentinel")
+            self.assertEqual(tuple(cursor.fetchone()), (1,))
+        with session() as (_, cursor):
+            self.assertEqual(self.pub.inspect_destination(cursor, self.publication)["kind"], "absent")
+
+    def test_modified_supabase_hook_invalidates_review_and_blocks_new_plan(self):
+        with session("fixture_admin") as (_, cursor):
+            self.install_reviewed_watch(cursor)
+            reviewed = self.pub.inspect_ddl_hooks(cursor)
+            cursor.execute(f"""
+                CREATE OR REPLACE FUNCTION extensions.pgrst_ddl_watch() RETURNS event_trigger
+                LANGUAGE plpgsql SECURITY INVOKER SET search_path TO ''
+                AS $reviewed${WATCH_BODY} $reviewed$
+            """)
+            cursor.execute("SET LOCAL ROLE fixture_owner")
+            with self.assertRaisesRegex(self.pub.PublicationError, "inventory changed"):
+                self.pub.require_safe_ddl_hooks(cursor, reviewed)
+            self.assertEqual(self.pub.inspect_ddl_hooks(cursor)["recognized"], [])
+            with self.assertRaisesRegex(self.pub.PublicationError, "Enabled DDL event hooks"):
+                self.publish(cursor)
+            self.assertEqual(self.pub.inspect_destination(cursor, self.publication)["kind"], "absent")
+
+    def test_additional_enabled_hook_blocks_reviewed_supabase_hook(self):
+        with session("fixture_admin") as (_, cursor):
+            self.install_reviewed_watch(cursor)
+            cursor.execute("""
+                CREATE EVENT TRIGGER fixture_extra ON ddl_command_end
+                WHEN TAG IN ('CREATE SCHEMA') EXECUTE FUNCTION extensions.pgrst_ddl_watch()
+            """)
+            cursor.execute("SET LOCAL ROLE fixture_owner")
+            actual = self.pub.inspect_ddl_hooks(cursor)
+            self.assertEqual(actual["recognized"], ["pgrst_ddl_watch"])
+            self.assertEqual(actual["relevant_enabled"], 1)
+            with self.assertRaisesRegex(self.pub.PublicationError, "Enabled DDL event hooks"):
+                self.publish(cursor)
 
     def test_permission_and_constraint_drift(self):
         self.seed()

@@ -17,6 +17,7 @@ from evaluation.benchmark_corpus import (
     validate_frozen_corpus,
 )
 from evaluation.benchmark_publication import (
+    DDL_HOOK_POLICY,
     RELATIONS,
     Membership,
     Publication,
@@ -148,7 +149,7 @@ def _plan(local, target, state, ddl_hooks):
     membership = publication.membership
     recipe = local.approval["recipe"]
     return {
-        "version": 2,
+        "version": 3,
         "git_commit": local.checkpoint,
         "corpus_sha256": publication.corpus_sha256,
         "recipe_sha256": publication.recipe_sha256,
@@ -217,7 +218,9 @@ def _validate_plan(plan, local, target):
     _check_destination_plan(state, local.publication)
     hooks = plan.get("ddl_hooks")
     if (
-        not isinstance(hooks, dict) or set(hooks) != {"fingerprint", "relevant_enabled"}
+        not isinstance(hooks, dict) or set(hooks) != {"fingerprint", "policy", "recognized", "relevant_enabled"}
+        or hooks["policy"] != DDL_HOOK_POLICY
+        or hooks["recognized"] not in ([], ["pgrst_ddl_watch"])
         or not isinstance(hooks["fingerprint"], str) or not _HASH.fullmatch(hooks["fingerprint"])
         or type(hooks["relevant_enabled"]) is not int or hooks["relevant_enabled"] < 0
     ):

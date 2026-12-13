@@ -254,8 +254,9 @@ An existing candidate's tables are locked in SHARE mode before the final
 state check. A changed fingerprint, held lock, partial schema, or conflicting
 full publication digest stops the operation.
 
-The hook gate inventories `pg_event_trigger` and binds its canonical fingerprint
-to the plan. The session must use `session_replication_role=origin`, have
+The hook gate inventories `pg_event_trigger` and the bound functions, including
+their exact UTF-8 body hashes. Plan version 3 binds the inventory fingerprint,
+hook policy, and recognized hooks. The session must use `session_replication_role=origin`, have
 catalog SELECT access, and have event triggers enabled when the server exposes
 that setting. Origin and always hooks on DDL start or end block apply when
 unfiltered or tagged for this loader's schema, table, index or privilege DDL.
@@ -264,12 +265,25 @@ The loader does not issue drop, rewrite or login commands. Login hooks can
 run when the session opens and must be covered by the database administrator's
 operational review.
 
-No hook is trusted by name. Any future exception requires separate approval
-of its function definition, owner, security context, dependencies and side
-effects. The loader does not alter hooks. A privileged session could still
+The only exception is the reviewed Supabase `pgrst_ddl_watch` notification
+hook. It must be an origin-enabled, unfiltered `ddl_command_end` trigger.
+The trigger and `extensions.pgrst_ddl_watch()` function must be owned by
+`supabase_admin`. The verifier checks the zero-argument PL/pgSQL event-trigger
+signature, invoker mode, exact empty `search_path`, volatility, parallel
+safety and other function attributes. It compares the stored body's raw
+UTF-8 SHA-256 against the checked-in reviewed hash. No SQL normalization or
+destination-derived pin is used. The full check runs on the publication
+connection immediately before any DDL. Additional relevant hooks block apply.
+The loader does not alter hooks. A privileged session could still
 change the catalog after the final check. Administrators must keep trigger,
 function, role, and privilege changes quiescent during publication. The
 cooperative advisory lock does not enforce that freeze.
+
+The pre-remediation staging plan is obsolete. After review and a separately
+approved checkpoint, synchronize the evaluation worktree, run a new read-only
+inspection, and verify that only the reviewed platform hook is recognized and
+no unapproved relevant hooks remain. Approve the digest printed by that fresh
+inspection. Do not edit the old plan or substitute its raw file hash.
 
 The only write destination is the selected benchmark schema. The loader creates
 44 canonical document keys, 641 active chunks, an exact 641-row backup, and a
@@ -311,7 +325,7 @@ evaluator and an explicit read-only permission policy require separate
 administrative review. The loader creates no roles and grants no privileges.
 
 The [disposable integration fixture](../integration/pgvector/README.md) is prepared for separate approval. It uses PostgreSQL 16 with
-`pgvector/pgvector:0.8.1-pg16-bookworm`, pinned to its verified Linux/amd64 manifest, with the extension installed in `extensions`. Use a private
+`pgvector/pgvector:0.8.2-pg16-bookworm`, pinned to its verified Linux/amd64 manifest, with the extension installed in `extensions`. Use a private
 Docker network without egress or published ports, synthetic credentials,
 and a test-only connection adapter. Keep the staging target guard unchanged.
 Test pg8000 access modes, schema and table locks with competing sessions,

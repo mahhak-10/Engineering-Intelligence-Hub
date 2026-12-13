@@ -1,6 +1,6 @@
 services:
   db:
-    image: pgvector/pgvector:0.8.1-pg16-bookworm@sha256:16e62164a405447dca191079a924ee5b8a9dbf04fe53128701ffbea857b37782
+    image: pgvector/pgvector:0.8.2-pg16-bookworm@sha256:6d5c7b5aa3eb2098a2365f6d8cff723fded9e0e680757908b0b144b47f9c069c
     platform: linux/amd64
     pull_policy: never
     hostname: ${EIH_FIXTURE_ID:?required}-db

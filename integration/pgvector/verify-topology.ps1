@@ -22,7 +22,7 @@ if (($peerNames -join ',') -cne "${FixtureId}-client-1,${FixtureId}-db-1") {
 }
 
 $expectedImages = @{
-    db = 'pgvector/pgvector:0.8.1-pg16-bookworm@sha256:16e62164a405447dca191079a924ee5b8a9dbf04fe53128701ffbea857b37782'
+    db = 'pgvector/pgvector:0.8.2-pg16-bookworm@sha256:6d5c7b5aa3eb2098a2365f6d8cff723fded9e0e680757908b0b144b47f9c069c'
     client = 'python:3.10.22-slim-bookworm@sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8'
 }
 $expectedBinds = @{

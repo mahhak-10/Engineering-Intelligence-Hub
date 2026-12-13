@@ -38,7 +38,20 @@ def state(local, kind="absent"):
     )
 
 
-SAFE_HOOKS = {"fingerprint": db.digest([[["origin", None, True]], []]), "relevant_enabled": 0}
+SAFE_HOOKS = {
+    "fingerprint": db.digest([[["origin", None, True]], []]),
+    "policy": db.DDL_HOOK_POLICY, "recognized": [], "relevant_enabled": 0,
+}
+
+WATCH_FUNCTION = [
+    "supabase_admin", "extensions", "pgrst_ddl_watch", "supabase_admin", "plpgsql",
+    "", "event_trigger", "f", False, ['search_path=""'], "v", "u", False, False,
+    False, "0d19428db507118f0e3a9451ba8aa9a7d2d7ded28c79ada5e830fa7d80ba022b",
+]
+
+
+def hook_row(name="pgrst_ddl_watch", event="ddl_command_end", enabled="O", tags=None):
+    return [19, name, event, 2, 44, enabled, tags, *WATCH_FUNCTION]
 
 
 def plan_for(local, target, destination):
@@ -661,7 +674,7 @@ def test_reuse_rejects_incompatible_recipe_before_inference_or_connection(local,
 ])
 def test_hook_policy_and_first_ddl_gate(local, environment, event, enabled, tags, expected):
     _, connection, _ = environment
-    connection.hooks = [[19, "familiar_name", event, 2, 44, enabled, tags]]
+    connection.hooks = [hook_row("familiar_name", event, enabled, tags)]
     cursor = connection.cursor()
     approved = db.inspect_ddl_hooks(cursor)
     assert approved["relevant_enabled"] == expected
@@ -678,7 +691,7 @@ def test_apply_refuses_changed_or_unverifiable_hooks_before_ddl(
     _, connection, _ = environment
     apply, _, publishes, _ = mock_apply
     if problem == "changed inventory":
-        connection.hooks = [[19, "new_hook", "ddl_command_end", 2, 44, "D", None]]
+        connection.hooks = [hook_row("new_hook", enabled="D")]
     elif problem == "visibility":
         connection.hook_settings[0][-1] = False
     elif problem == "replica":
@@ -686,7 +699,7 @@ def test_apply_refuses_changed_or_unverifiable_hooks_before_ddl(
     elif problem == "catalog error":
         connection.hook_error = True
     else:
-        connection.hooks = [[19, "unknown_hook", "unrecognized_event", 2, 44, "O", None]]
+        connection.hooks = [hook_row("unknown_hook", event="unrecognized_event")]
     with pytest.raises(db.PublicationError, match="event-trigger|event hook|during destination") as error:
         apply(state(local))
     assert "private catalog query details" not in str(error.value)
@@ -714,3 +727,45 @@ def test_publication_sql_writes_only_the_versioned_benchmark_schema(local, envir
         for kind, _, params in connection.calls
     )
     assert any("chunks_backup" in sql and "SELECT" in sql for _, sql, _ in connection.calls)
+
+
+
+def test_reviewed_supabase_watch_recognized_and_any_extra_relevant_hook_blocks(environment):
+    _, connection, _ = environment
+    connection.hooks = [hook_row()]
+    cursor = connection.cursor()
+    review = db.inspect_ddl_hooks(cursor)
+    assert review["recognized"] == ["pgrst_ddl_watch"]
+    assert review["relevant_enabled"] == 0
+    db.require_safe_ddl_hooks(cursor, review)
+    other = hook_row("pgrst_drop_watch")
+    other[0] = 20
+    connection.hooks.append(other)
+    newer = db.inspect_ddl_hooks(cursor)
+    assert newer["recognized"] == review["recognized"]
+    assert newer["relevant_enabled"] == 1
+    with pytest.raises(db.PublicationError, match="inventory changed"):
+        db.require_safe_ddl_hooks(cursor, review)
+
+
+@pytest.mark.parametrize(("column", "replacement"), [
+    (1, "pgrst_drop_watch"), (2, "ddl_command_start"), (5, "A"), (6, ["CREATE SCHEMA"]),
+    (7, "postgres"), (8, "public"), (9, "other_function"), (10, "postgres"),
+    (11, "sql"), (12, "integer"), (13, "void"), (14, "p"), (15, True),
+    (16, None), (16, ["search_path=pg_catalog"]), (17, "s"), (18, "r"),
+    (19, True), (20, True), (21, True), (22, "a" * 64),
+])
+def test_supabase_watch_drift_fails_closed(environment, column, replacement):
+    _, connection, _ = environment
+    row = hook_row()
+    connection.hooks = [row]
+    cursor = connection.cursor()
+    review = db.inspect_ddl_hooks(cursor)
+    row[column] = replacement
+    current = db.inspect_ddl_hooks(cursor)
+    assert current["recognized"] == []
+    assert current["relevant_enabled"] == 1
+    with pytest.raises(db.PublicationError, match="inventory changed"):
+        db.require_safe_ddl_hooks(cursor, review)
+    with pytest.raises(db.PublicationError, match="Enabled DDL event hooks"):
+        db.require_safe_ddl_hooks(cursor, current)

@@ -5,7 +5,7 @@ CREATE ROLE fixture_variant LOGIN PASSWORD 'fixture-variant-only';
 GRANT CONNECT ON DATABASE eih_fixture TO fixture_owner, fixture_app, fixture_variant;
 GRANT CREATE ON DATABASE eih_fixture TO fixture_owner;
 CREATE SCHEMA extensions;
-CREATE EXTENSION vector WITH SCHEMA extensions VERSION '0.8.1';
+CREATE EXTENSION vector WITH SCHEMA extensions VERSION '0.8.2';
 REVOKE ALL ON SCHEMA extensions FROM PUBLIC;
 GRANT USAGE ON SCHEMA extensions TO fixture_owner;
 CREATE SCHEMA fixture_identity;

@@ -26,6 +26,16 @@ _DDL_TAGS = {"CREATE SCHEMA", "CREATE TABLE", "ALTER TABLE", "CREATE INDEX", "RE
 _TAG_EVENTS = {"ddl_command_start", "ddl_command_end"}
 _OTHER_EVENTS = {"sql_drop", "table_rewrite", "login"}
 
+# SHA-256 of the explicitly reviewed pg_proc.prosrc UTF-8 bytes, including
+# the leading LF and trailing space. Never derive this pin from a live target.
+_SUPABASE_WATCH_BODY = "0d19428db507118f0e3a9451ba8aa9a7d2d7ded28c79ada5e830fa7d80ba022b"
+DDL_HOOK_POLICY = "supabase-pgrst-ddl-watch-v1"
+_SUPABASE_WATCH_FUNCTION = [
+    "supabase_admin", "extensions", "pgrst_ddl_watch", "supabase_admin", "plpgsql",
+    "", "event_trigger", "f", False, ['search_path=""'], "v", "u", False, False,
+    False, _SUPABASE_WATCH_BODY,
+]
+
 
 class PublicationError(RuntimeError):
     """A sanitized failure suitable for CLI output."""
@@ -153,15 +163,27 @@ def inspect_ddl_hooks(cursor):
     ):
         raise PublicationError("Cannot establish DDL event-trigger visibility or session policy")
     hooks = _catalog_rows(cursor, """
-        SELECT oid, evtname, evtevent, evtowner, evtfoid, evtenabled, evttags
-        FROM pg_catalog.pg_event_trigger ORDER BY oid
+        SELECT e.oid, e.evtname, e.evtevent, e.evtowner, e.evtfoid, e.evtenabled,
+               e.evttags, pg_catalog.pg_get_userbyid(e.evtowner), n.nspname,
+               p.proname, pg_catalog.pg_get_userbyid(p.proowner), l.lanname,
+               pg_catalog.pg_get_function_identity_arguments(p.oid),
+               pg_catalog.pg_get_function_result(p.oid), p.prokind, p.prosecdef,
+               p.proconfig, p.provolatile, p.proparallel, p.proisstrict, p.proleakproof,
+               p.proretset, pg_catalog.encode(pg_catalog.sha256(
+                   pg_catalog.convert_to(p.prosrc, 'UTF8')), 'hex')
+        FROM pg_catalog.pg_event_trigger e
+        JOIN pg_catalog.pg_proc p ON p.oid = e.evtfoid
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+        ORDER BY e.oid
     """)
     relevant_enabled = 0
+    recognized = []
     seen_oids = set()
     for row in hooks:
-        if len(row) != 7:
+        if len(row) != 23:
             raise PublicationError("Malformed DDL event-trigger inventory")
-        oid, name, event, owner_oid, function_oid, enabled, tags = row
+        oid, name, event, owner_oid, function_oid, enabled, tags = row[:7]
         if (
             any(type(value) is not int or value <= 0 for value in (oid, owner_oid, function_oid))
             or oid in seen_oids
@@ -176,15 +198,24 @@ def inspect_ddl_hooks(cursor):
             raise PublicationError("Ambiguous DDL event-trigger evidence")
         seen_oids.add(oid)
         if tags is not None:
-            row[-1] = sorted(tags)
+            row[6] = sorted(tags)
         # Origin sessions fire O and A hooks. This loader never drops or rewrites
         # tables and cannot retroactively guard login hooks.
         if (
             enabled in ("O", "A") and event in _TAG_EVENTS
             and (tags is None or _DDL_TAGS.intersection(tags))
         ):
-            relevant_enabled += 1
-    return {"fingerprint": digest([settings, hooks]), "relevant_enabled": relevant_enabled}
+            if (name == "pgrst_ddl_watch" and event == "ddl_command_end"
+                    and enabled == "O" and tags is None and row[7:] == _SUPABASE_WATCH_FUNCTION):
+                recognized.append(name)
+            else:
+                relevant_enabled += 1
+    return {
+        "fingerprint": digest([settings, hooks]),
+        "policy": DDL_HOOK_POLICY,
+        "recognized": recognized,
+        "relevant_enabled": relevant_enabled,
+    }
 
 
 def require_safe_ddl_hooks(cursor, expected):

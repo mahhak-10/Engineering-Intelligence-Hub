@@ -11,7 +11,7 @@ Public registry manifests resolved these immutable Linux/amd64 digests:
 
 | Image tag | Manifest index | Linux/amd64 image manifest |
 | --- | --- | --- |
-| `pgvector/pgvector:0.8.1-pg16-bookworm` | `sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337` | `sha256:16e62164a405447dca191079a924ee5b8a9dbf04fe53128701ffbea857b37782` |
+| `pgvector/pgvector:0.8.2-pg16-bookworm` | `sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc` | `sha256:6d5c7b5aa3eb2098a2365f6d8cff723fded9e0e680757908b0b144b47f9c069c` |
 | `python:3.10.22-slim-bookworm` | `sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370` | `sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8` |
 
 Both indices also advertise Linux/arm64. This configuration selects amd64.
@@ -42,7 +42,7 @@ $networks = @(docker network ls --filter "name=$env:EIH_FIXTURE_ID" --format '{{
 if ($databases.Count -or $networks.Count) { throw 'Fixture name collision.' }
 py -3.10 -m pip --isolated download --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps --dest $env:EIH_FIXTURE_WHEELHOUSE -r integration/pgvector/requirements.lock
 if ($LASTEXITCODE) { throw 'Fixture wheel preparation failed.' }
-docker pull --platform linux/amd64 pgvector/pgvector:0.8.1-pg16-bookworm@sha256:16e62164a405447dca191079a924ee5b8a9dbf04fe53128701ffbea857b37782
+docker pull --platform linux/amd64 pgvector/pgvector:0.8.2-pg16-bookworm@sha256:6d5c7b5aa3eb2098a2365f6d8cff723fded9e0e680757908b0b144b47f9c069c
 if ($LASTEXITCODE) { throw 'Fixture database image pull failed.' }
 docker pull --platform linux/amd64 python:3.10.22-slim-bookworm@sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8
 if ($LASTEXITCODE) { throw 'Fixture client image pull failed.' }
@@ -74,11 +74,18 @@ fixture ID and empty database storage.
 ## Coverage and cleanup authorization
 
 Step 99.1.13 checkpoint validation passed 765 full offline tests, 358 focused
-tests, and 21 of 21 disposable PostgreSQL integration cases. The approved
-Windows model matched 372 of 372 payloads byte for byte, and all 8 actual
+tests, and 21 of 21 disposable PostgreSQL integration cases on pgvector 0.8.1.
+The approved Windows model matched 372 of 372 payloads byte for byte, and all 8 actual
 model vectors survived the disposable database round trip. Both disposable
 fixture projects were removed after ownership verification. Live staging
 publication and frozen ablation execution remain pending.
+
+Step 99.1.14B.2C passed 24 of 24 cases on PostgreSQL 16.14, pgvector 0.8.2,
+and pg8000 1.31.5. The three added cases exercise the exactly reviewed
+notification hook with pgvector in `public`, body-only drift, and an
+additional relevant hook. The fixture also passed the signed-zero binary
+round trip, isolated retrieval, rollback, and active/backup checks. The
+publication path uses B-tree and GIN indexes and has no HNSW build step.
 
 The integration cases exercise DDL, generated FTS columns, constraints,
 indexes, exact row membership, vector serialization, parity and independent
