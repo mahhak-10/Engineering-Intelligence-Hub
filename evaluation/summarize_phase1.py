@@ -5,6 +5,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+from evaluation.benchmark_reports import atomic_write, validate_report_comparison
+
+
 BASELINE = {
     "commit": "69b5daaa143aa289d96aba83ffe5fa845547fc15",
     "hit_at_1": 0.6061, "hit_at_3": 0.7879, "hit_at_5": 0.7879,
@@ -31,6 +34,21 @@ def main():
         reports.append((entry["label"], path, report))
     if not reports:
         raise ValueError("No retrieval result files were listed in the manifest")
+
+    benchmark = manifest.get("benchmark")
+    report_documents = [report for _, _, report in reports]
+    validate_report_comparison(
+        report_documents,
+        experimental_fields=("mode", "hybrid_keyword_mode", "embedding_model", "keyword_weight", "rrf_k"),
+    )
+    for report in report_documents:
+        route = report["metadata"].get("benchmark")
+        if (benchmark is None) != (route is None) or (
+            benchmark is not None and any(route.get(key) != benchmark.get(key) for key in (
+                "schema", "publication_sha256", "corpus_sha256", "embedding_recipe_sha256",
+            ))
+        ):
+            raise ValueError("Run manifest and report benchmark provenance differ")
 
     matrix = []
     for label, path, report in reports:
@@ -68,13 +86,15 @@ def main():
 
     baseline_comparison = []
     vector = next((row for row in matrix if row["label"] == "vector"), None)
-    if vector:
+    if vector and benchmark is None:
         for key in ("hit_at_1", "hit_at_3", "hit_at_5", "hit_at_10", "mrr", "source_recall_at_5", "mean_latency_ms"):
             baseline_comparison.append({"metric": key, "recorded_baseline": BASELINE.get(key), "fresh_vector": vector.get(key),
                                         "delta": None if BASELINE.get(key) is None or vector.get(key) is None else round(vector[key] - BASELINE[key], 4)})
 
     ablation = None
     if args.ablation_summary:
+        if benchmark is not None:
+            raise ValueError("Frozen benchmark summaries require publication-bound ablation reports")
         ablation = json.loads(args.ablation_summary.read_text(encoding="utf-8"))
         if ablation.get("git_commit") != manifest["git_commit"]:
             raise ValueError("Ablation summary commit does not match this Phase 1 run")
@@ -84,13 +104,15 @@ def main():
                      "dataset_size": 45, "answerable_count": 33, "unanswerable_count": 12,
                      "chunk_count": matrix[0]["chunk_count"], "embedding_model": matrix[0]["embedding_model"],
                      "top_k": 10, "max_chunks_per_source": 2},
-        "baseline": BASELINE, "baseline_comparison": baseline_comparison,
+        "baseline": BASELINE if benchmark is None else None, "baseline_comparison": baseline_comparison,
         "ablation_selection": selection, "matrix": matrix, "ablation": ablation,
         "small_sample_note": "Changes of roughly one to two questions out of 33 answerable questions are not strong evidence of a meaningful gain.",
         "production_default_changed": False,
     }
     json_path = run_dir / "summary.json"
-    json_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    if benchmark is not None:
+        summary["metadata"]["benchmark"] = benchmark
+    atomic_write(json_path, json.dumps(summary, indent=2) + "\n")
     lines = [
         "# Phase 1 retrieval evaluation", "",
         f"- Commit: `{summary['metadata']['git_commit']}`",
@@ -108,11 +130,14 @@ def main():
         corrected = row["corrected"] or {}
         lines.append("| {label} | {hit_at_1} | {hit_at_3} | {hit_at_5} | {hit_at_10} | {mrr} | {source_recall_at_5} | {mean_latency_ms} | {c1} | {c5} | {cmrr} |".format(
             **row, c1=corrected.get("hit_at_1", "—"), c5=corrected.get("hit_at_5", "—"), cmrr=corrected.get("mrr", "—")))
-    lines += ["", "## Recorded vector baseline comparison", "",
-              f"Baseline artifact commit: `{BASELINE['commit']}`.", "",
-              "| Metric | Recorded baseline | Fresh vector | Delta |", "|---|---:|---:|---:|"]
-    for row in baseline_comparison:
-        lines.append(f"| {row['metric']} | {row['recorded_baseline']} | {row['fresh_vector']} | {row['delta']} |")
+    if benchmark is None:
+        lines += ["", "## Recorded vector baseline comparison", "",
+                  f"Baseline artifact commit: `{BASELINE['commit']}`.", "",
+                  "| Metric | Recorded baseline | Fresh vector | Delta |", "|---|---:|---:|---:|"]
+        for row in baseline_comparison:
+            lines.append(f"| {row['metric']} | {row['recorded_baseline']} | {row['fresh_vector']} | {row['delta']} |")
+    else:
+        lines += ["", f"Frozen publication: `{benchmark['publication_sha256']}`.", ""]
     lines += ["", "## Mode choice for ablations", "",
               f"Selected `{selection['selected_label']}` (`{selection['mode']}`, keyword leg `{selection['hybrid_keyword_mode']}`) by the recorded ranking rule.",
               "This is an experiment selection only. The production default remains vector.", "",
@@ -121,8 +146,9 @@ def main():
         lines += ["## Ablation summary", "", "| Variant | Hit@1 | Hit@5 | MRR | Chunks | Avg/max tokens | Index seconds |", "|---|---:|---:|---:|---:|---:|---:|"]
         for row in ablation.get("table", []):
             lines.append(f"| {row.get('name', row.get('label'))} | {row.get('hit_at_1')} | {row.get('hit_at_5')} | {row.get('mrr')} | {row.get('chunk_count')} | {row.get('avg_tokens')}/{row.get('max_tokens')} | {row.get('index_time_seconds')} |")
-    lines += ["", "## Files", "", f"- Keyword diagnosis: `{run_dir / 'keyword_match_counts.json'}`", f"- Vector vs hybrid OR paired flips: `{run_dir / 'vector_vs_hybrid_or.json'}`", f"- Provenance summary: `{json_path}`", ""]
-    args.output.write_text("\n".join(lines), encoding="utf-8")
+    diagnosis_dir = run_dir if benchmark is None else run_dir / benchmark["schema"]
+    lines += ["", "## Files", "", f"- Keyword diagnosis: `{diagnosis_dir / 'keyword_match_counts.json'}`", f"- Vector vs hybrid OR paired flips: `{run_dir / 'vector_vs_hybrid_or.json'}`", f"- Provenance summary: `{json_path}`", ""]
+    atomic_write(args.output, "\n".join(lines))
     print(f"Wrote {args.output}")
     print(f"Wrote {json_path}")
     print(json.dumps({"ablation_selection": selection, "run_count": len(matrix)}, indent=2))

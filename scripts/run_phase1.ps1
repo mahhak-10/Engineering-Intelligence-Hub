@@ -1,4 +1,16 @@
-param([switch]$SkipUnitTests, [switch]$Staging)
+param([switch]$SkipUnitTests, [switch]$Staging, [switch]$FrozenBenchmark, [string]$PublicationSha256)
+
+$benchmarkArgs = @()
+$benchmarkSchema = $null
+if ($FrozenBenchmark) {
+    if (-not $Staging -or $PublicationSha256 -cne '38ed314c813d561b10ae5e7e2717d51941a8bf9b71ac41918ab3e9549d3f4721') {
+        throw 'Frozen benchmark requires -Staging and the approved full publication digest.'
+    }
+    $benchmarkArgs = @('--frozen-benchmark','--publication-sha256',$PublicationSha256)
+    $benchmarkSchema = 'bench_' + $PublicationSha256.Substring(0,16)
+} elseif ($PublicationSha256) {
+    throw '-PublicationSha256 requires -FrozenBenchmark.'
+}
 
 $ErrorActionPreference = 'Continue'
 $previousDotenvDisabled = $env:PYTHON_DOTENV_DISABLED
@@ -95,6 +107,7 @@ function Validate-EvaluationReport([string]$Path, [string]$Mode, [string]$Label,
         '--validate-corpus-sha256',[string]$ExpectedProvenance.corpus_sha256,
         '--validate-corrections-sha256',[string]$ExpectedProvenance.corrections_sha256,
         '--validate-embedding-model',[string]$ExpectedProvenance.embedding_model)
+    $validationArgs += $benchmarkArgs
     if ($Mode -eq 'hybrid') { $validationArgs += @('--hybrid-keyword-mode',$HybridLeg) }
     $result = Invoke-CommandBounded -Exe $python -Arguments $validationArgs -TimeoutSeconds 30
     if ($result.exit_code -ne 0) { throw "Report validation failed: $($result.output -join "`n")" }
@@ -146,7 +159,7 @@ try {
     }
 
     if ($Staging) {
-        $stagingPreflight = Invoke-Recorded -Field staging_target_preflight -Exe $python -Arguments @('-m','evaluation.staging_preflight') -TimeoutSeconds 60
+        $stagingPreflight = Invoke-Recorded -Field staging_target_preflight -Exe $python -Arguments (@('-m','evaluation.staging_preflight') + $benchmarkArgs) -TimeoutSeconds 1800
         if ($stagingPreflight.exit_code -ne 0) {
             $status.database_preflight = 'skipped_staging_target_preflight_failed'
             $status.retrieval_evaluation = 'skipped_staging_target_preflight_failed'
@@ -156,7 +169,18 @@ try {
         }
     }
 
-    $dbScript = @'
+    if ($FrozenBenchmark) {
+        $preflightJson = $stagingPreflight.output -join "`n" | ConvertFrom-Json -ErrorAction Stop
+        if ($preflightJson.integrity -ne 'independently_verified' -or
+            $preflightJson.schema -cne $benchmarkSchema -or $preflightJson.publication_sha256 -cne $PublicationSha256 -or
+            $preflightJson.document_count -ne 44 -or $preflightJson.active_chunk_count -ne 641 -or
+            $preflightJson.backup_chunk_count -ne 641 -or $preflightJson.required_sources -ne 28) {
+            throw 'Frozen benchmark preflight returned unexpected provenance or counts.'
+        }
+        $status.database_preflight = 'passed'
+        $status.benchmark = $preflightJson
+    } else {
+        $dbScript = @'
 import os
 staging = os.environ.get('EIH_STAGING_MODE') == '1'
 if staging:
@@ -165,7 +189,13 @@ if staging:
 from backend.db import get_connection
 conn = get_connection(); cur = conn.cursor()
 try:
-    if staging: cur.execute('BEGIN READ ONLY')
+    if staging:
+        if conn.autocommit is not False:
+            raise SystemExit('Expected a non-autocommit connection')
+        cur.execute('SET TRANSACTION READ ONLY')
+        cur.execute('SHOW transaction_read_only')
+        if tuple(cur.fetchone() or ()) != ('on',):
+            raise SystemExit('Expected read-only transaction')
     cur.execute('select 1'); print('select_1=', cur.fetchone()[0])
     cur.execute('select count(*) from public.chunks'); chunks = int(cur.fetchone()[0])
     cur.execute('select count(*) from public.chunks_backup_20261106'); backup = int(cur.fetchone()[0])
@@ -176,29 +206,32 @@ finally:
     if staging: conn.rollback()
     conn.close()
 '@
-    $dbScriptPath = Join-Path $runDir 'database_preflight.py'
-    Set-Content -LiteralPath $dbScriptPath -Value $dbScript -Encoding utf8
-    if ($Staging) { $env:EIH_STAGING_MODE = '1' }
-    try {
-        $db = Invoke-Recorded -Field database_preflight -Exe $python -Arguments @($dbScriptPath) -TimeoutSeconds 30
-    } finally {
-        if ($null -eq $previousStagingMode) { Remove-Item Env:EIH_STAGING_MODE -ErrorAction SilentlyContinue }
-        else { $env:EIH_STAGING_MODE = $previousStagingMode }
-    }
-    if ($db.exit_code -ne 0) {
-        $status.retrieval_evaluation = 'skipped_database_preflight_failed'
-        $status.ablation = 'skipped_database_preflight_failed'
-        throw 'Read-only database preflight failed; retrieval and ablation were not started.'
+        $dbScriptPath = Join-Path $runDir 'database_preflight.py'
+        Set-Content -LiteralPath $dbScriptPath -Value $dbScript -Encoding utf8
+        if ($Staging) { $env:EIH_STAGING_MODE = '1' }
+        try {
+            $db = Invoke-Recorded -Field database_preflight -Exe $python -Arguments @($dbScriptPath) -TimeoutSeconds 30
+        } finally {
+            if ($null -eq $previousStagingMode) { Remove-Item Env:EIH_STAGING_MODE -ErrorAction SilentlyContinue }
+            else { $env:EIH_STAGING_MODE = $previousStagingMode }
+        }
+        if ($db.exit_code -ne 0) {
+            $status.retrieval_evaluation = 'skipped_database_preflight_failed'
+            $status.ablation = 'skipped_database_preflight_failed'
+            throw 'Read-only database preflight failed; retrieval and ablation were not started.'
+        }
     }
 
     $manifest = [ordered]@{ git_commit = $status.git_commit; created_at_utc = [DateTime]::UtcNow.ToString('o'); runs = @(); retrieval_status = 'running'; failure_reason = $null }
+    if ($FrozenBenchmark) { $manifest.benchmark = $status.benchmark }
     $manifest | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $manifestPath -Encoding utf8
     $status.retrieval_evaluation = 'running'
     $status.output_paths.manifest = $manifestPath
     Save-Status
     $diagnosticPath = Join-Path $runDir 'keyword_match_counts.json'
-    $diagnosis = Invoke-CommandBounded -Exe $python -Arguments @('-m','evaluation.diagnose_keyword','--output',$diagnosticPath) -TimeoutSeconds 300
+    $diagnosis = Invoke-CommandBounded -Exe $python -Arguments (@('-m','evaluation.diagnose_keyword','--output',$diagnosticPath) + $benchmarkArgs) -TimeoutSeconds 300
     if ($diagnosis.exit_code -ne 0) { throw "Keyword diagnosis failed with exit code $($diagnosis.exit_code)." }
+    if ($FrozenBenchmark) { $diagnosticPath = Join-Path (Join-Path $runDir $benchmarkSchema) 'keyword_match_counts.json' }
     $labels = @(
         @{ Label='vector'; Mode='vector' }, @{ Label='keyword_legacy'; Mode='keyword' },
         @{ Label='keyword_or'; Mode='keyword_or' }, @{ Label='keyword_identifier'; Mode='keyword_identifier' },
@@ -214,6 +247,7 @@ finally:
         $outDir = Join-Path $runDir "evals\$label"
         $arguments = @('-m','evaluation.run_eval','--mode',$mode,'--top-k','10','--max-chunks-per-source','2','--corrections','evaluation/corrections_v0.1.json','--output-dir',$outDir,'--run-label',$label)
         if ($Staging) { $arguments += '--staging' }
+        $arguments += $benchmarkArgs
         $hybridLabel = ''
         if ($mode -eq 'hybrid') {
             $hybridLabel = $label
@@ -224,7 +258,8 @@ finally:
         $expectedName = Get-ExpectedReportName -Mode $mode -Label $label -HybridLabel $hybridLabel
         $expectedProvenance = Get-ExpectedProvenance -Mode $mode
         $run = Invoke-CommandBounded -Exe $python -Arguments $arguments -TimeoutSeconds 1800
-        $expectedPath = Join-Path $outDir $expectedName
+        $reportDir = if ($FrozenBenchmark) { Join-Path $outDir $benchmarkSchema } else { $outDir }
+        $expectedPath = Join-Path $reportDir $expectedName
         if ($run.exit_code -ne 0) {
             Add-ManifestEntry ([ordered]@{ label=$label; mode=$mode; status='failed'; exit_code=$run.exit_code; failure_reason=($run.output -join "`n"); expected_report=$expectedPath })
             throw "Evaluation $label failed with exit code $($run.exit_code)."
@@ -240,7 +275,11 @@ finally:
     $vectorPath = ($manifest.runs | Where-Object label -eq 'vector').path
     $hybridOrPath = ($manifest.runs | Where-Object label -eq 'hybrid_or').path
     $comparisonPath = Join-Path $runDir 'vector_vs_hybrid_or.json'
-    $comparison = Invoke-CommandBounded -Exe $python -Arguments @('-m','evaluation.compare_variant_runs','--result',"vector=$vectorPath",'--result',"hybrid_or=$hybridOrPath",'--output',$comparisonPath) -TimeoutSeconds 300
+    $comparisonArgs = @('-m','evaluation.compare_variant_runs','--result',"vector=$vectorPath",'--result',"hybrid_or=$hybridOrPath",'--output',$comparisonPath)
+    if ($FrozenBenchmark) {
+        $comparisonArgs += @('--allow-difference','mode','--allow-difference','hybrid_keyword_mode','--allow-difference','embedding_model')
+    }
+    $comparison = Invoke-CommandBounded -Exe $python -Arguments $comparisonArgs -TimeoutSeconds 300
     if ($comparison.exit_code -ne 0) { throw "Paired comparison failed with exit code $($comparison.exit_code)." }
     $manifest.comparison = $comparisonPath
     $manifest.retrieval_status = 'complete'
@@ -249,6 +288,11 @@ finally:
     $summaryPath = Join-Path $runDir 'summary.md'
     $summary = Invoke-CommandBounded -Exe $python -Arguments @('-m','evaluation.summarize_phase1','--run-dir',$runDir,'--output',$summaryPath) -TimeoutSeconds 300
     if ($summary.exit_code -ne 0) { throw "Phase 1 summary failed with exit code $($summary.exit_code)." }
+    if ($FrozenBenchmark) {
+        $status.output_paths.summary = $summaryPath
+        $status.ablation = 'blocked_pending_isolated_variant_role_and_integration'
+        return
+    }
     $selection = Get-Content (Join-Path $runDir 'summary.json') -Raw | ConvertFrom-Json
     $status.ablation = 'running'; Save-Status
     $ablationArgs = @('-m','evaluation.run_ablation','--best-mode',$selection.ablation_selection.mode,'--best-keyword-mode',$selection.ablation_selection.best_keyword_mode,'--hybrid-keyword-mode',$selection.ablation_selection.hybrid_keyword_mode,'--run')

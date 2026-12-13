@@ -2,8 +2,10 @@ import math
 import re
 import json
 import time
+from functools import wraps
 
 from backend.db import get_connection
+from evaluation.benchmark_routing import BenchmarkRoute, BenchmarkRoutingError, VerifiedBenchmarkExecution
 
 RRF_K = 60
 CANDIDATE_MULTIPLIER = 10
@@ -26,28 +28,46 @@ def finite_similarity(value):
     return score if math.isfinite(score) else None
 
 
-def get_source_chunk(chunk_id):
+def _sanitize_benchmark_errors(retrieve):
+    @wraps(retrieve)
+    def wrapped(*args, **kwargs):
+        try:
+            return retrieve(*args, **kwargs)
+        except BenchmarkRoutingError:
+            raise
+        except Exception as exc:
+            if kwargs.get("benchmark") is None:
+                raise
+            raise BenchmarkRoutingError(
+                f"Frozen benchmark retrieval failed: {type(exc).__name__}"
+            ) from None
+    return wrapped
+
+
+@_sanitize_benchmark_errors
+def get_source_chunk(chunk_id, *, benchmark=None, benchmark_connection_factory=None):
     """Fetch one corpus chunk by its stable SHA-256 identifier."""
+    adapter = _benchmark_adapter(None, benchmark, benchmark_connection_factory)
+    if adapter is not None:
+        return adapter.source_chunk(chunk_id)
     if not isinstance(chunk_id, str) or not CHUNK_ID_PATTERN.fullmatch(chunk_id):
         raise ValueError("chunk_id must be a 64-character lowercase hexadecimal id")
-    conn = get_connection()
-    cur = None
-    try:
-        cur = conn.cursor()
+    return _lookup_in_relation(chunk_id, "public.chunks", _run_legacy_query)
+
+
+def _lookup_in_relation(chunk_id, table, run_query):
+    def lookup(cur, _vector_schema):
         cur.execute(
-            """SELECT c.chunk_id, c.source_path, c.doc_type, c.repo, c.heading_path, c.symbol,
-                      c.start_line, c.end_line, (to_jsonb(c)->>'page_number')::integer AS page_number, c.text
-               FROM public.chunks c WHERE c.chunk_id = %s""",
+            f"""SELECT c.chunk_id, c.source_path, c.doc_type, c.repo, c.heading_path, c.symbol,
+                       c.start_line, c.end_line, (to_jsonb(c)->>'page_number')::integer AS page_number, c.text
+                FROM {table} c WHERE c.chunk_id = %s""",
             (chunk_id,),
         )
         row = cur.fetchone()
-        if row is None:
-            return None
-        return dict(zip((d[0] for d in cur.description), row))
-    finally:
-        if cur is not None:
-            cur.close()
-        conn.close()
+        return None if row is None else dict(zip((d[0] for d in cur.description), row))
+
+    return run_query(lookup)
+
 
 VECTOR_SEARCH_SQL = """
     SELECT
@@ -327,14 +347,44 @@ def keyword_query_for_mode(query, mode):
     raise ValueError(f"Unknown keyword mode: {mode}")
 
 
-def count_keyword_matches(query, mode="keyword", schema_name=None):
-    """Count rows matching a keyword query for benchmark diagnostics."""
+def _benchmark_adapter(schema_name, benchmark, benchmark_connection_factory):
+    if benchmark is None:
+        if benchmark_connection_factory is not None:
+            raise BenchmarkRoutingError("Benchmark connection requires an explicit benchmark route")
+        return None
+    if type(benchmark) is not BenchmarkRoute or schema_name is not None:
+        raise BenchmarkRoutingError("Invalid or conflicting frozen benchmark route")
+    if (type(benchmark_connection_factory) is not VerifiedBenchmarkExecution
+            or benchmark_connection_factory.route != benchmark):
+        raise BenchmarkRoutingError("Frozen benchmark retrieval requires an explicit connection adapter bound to this publication")
+    return benchmark_connection_factory
+
+
+def _run_legacy_query(action):
     conn = get_connection()
-    cur = None
     try:
         cur = conn.cursor()
-        schema_name = validate_schema_name(schema_name)
-        table = f"{schema_name}.chunks" if schema_name else "public.chunks"
+        try:
+            return action(cur, None)
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+@_sanitize_benchmark_errors
+def count_keyword_matches(query, mode="keyword", schema_name=None, *,
+                          benchmark=None, benchmark_connection_factory=None):
+    """Count rows matching a keyword query for benchmark diagnostics."""
+    adapter = _benchmark_adapter(schema_name, benchmark, benchmark_connection_factory)
+    if adapter is not None:
+        return adapter.keyword_count(query, mode)
+    schema = validate_schema_name(schema_name)
+    return _count_in_relation(query, mode, f"{schema or 'public'}.chunks", _run_legacy_query)
+
+
+def _count_in_relation(query, mode, table, run_query):
+    def query_count(cur, _vector_schema):
         if mode == "keyword":
             sql = f"SELECT count(*) FROM {table} c WHERE c.fts_simple @@ websearch_to_tsquery('simple', %s)"
             params = (keyword_query_for_mode(query, mode),)
@@ -349,10 +399,8 @@ def count_keyword_matches(query, mode="keyword", schema_name=None):
             params = (tsquery,)
         cur.execute(sql, params)
         return int(cur.fetchone()[0])
-    finally:
-        if cur is not None:
-            cur.close()
-        conn.close()
+
+    return run_query(query_count)
 
 
 def diversify_sources(results, match_count):
@@ -397,9 +445,29 @@ def validate_schema_name(schema_name):
     return schema_name
 
 
+@_sanitize_benchmark_errors
 def search_chunks(query, match_count, embedding_client, mode="vector", filters=None,
                   hybrid_keyword_mode="legacy", vector_weight=1.0,
-                  keyword_weight=1.0, rrf_k=None, schema_name=None):
+                  keyword_weight=1.0, rrf_k=None, schema_name=None, *,
+                  benchmark=None, benchmark_connection_factory=None):
+    adapter = _benchmark_adapter(schema_name, benchmark, benchmark_connection_factory)
+    if adapter is not None:
+        if embedding_client is not None:
+            raise BenchmarkRoutingError("Frozen retrieval owns its query embedding client")
+        return adapter.search(
+            query, match_count, mode=mode, filters=filters, hybrid_keyword_mode=hybrid_keyword_mode,
+            vector_weight=vector_weight, keyword_weight=keyword_weight, rrf_k=rrf_k,
+        )
+    _validate_search(match_count, mode, hybrid_keyword_mode, vector_weight, keyword_weight)
+    schema = validate_schema_name(schema_name)
+    return _search_in_relation(
+        query, match_count, mode, filters, hybrid_keyword_mode, vector_weight, keyword_weight,
+        rrf_k, f"{schema or 'public'}.chunks", _run_legacy_query,
+        lambda: embedding_client.embed([query])[0],
+    )
+
+
+def _validate_search(match_count, mode, hybrid_keyword_mode, vector_weight, keyword_weight):
     if (
         not isinstance(match_count, int)
         or isinstance(match_count, bool)
@@ -414,19 +482,16 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
         raise ValueError(f"hybrid_keyword_mode must be one of {sorted(HYBRID_KEYWORD_MODES)}")
     if vector_weight <= 0 or keyword_weight <= 0:
         raise ValueError("RRF weights must be positive")
-    schema_name = validate_schema_name(schema_name)
-    chunks_table = f"{schema_name}.chunks" if schema_name else "public.chunks"
 
+
+def _search_in_relation(query, match_count, mode, filters, hybrid_keyword_mode, vector_weight,
+                        keyword_weight, rrf_k, chunks_table, run_query, embed_query):
     candidate_count = match_count * CANDIDATE_MULTIPLIER
     filter_sql, filter_params = build_filter_sql(filters)
 
     # Keyword-only retrieval does not load or invoke the embedding model.
     if mode in KEYWORD_MODES:
-        conn = None
-        cur = None
-        try:
-            conn = get_connection()
-            cur = conn.cursor()
+        def search_keyword(cur, _vector_schema):
             keyword_query = keyword_query_for_mode(query, mode)
             keyword_filter_sql = filter_sql
             if mode == "keyword":
@@ -446,32 +511,24 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
                 item["similarity"] = finite_similarity(item.get("similarity"))
                 item["keyword_score"] = finite_similarity(item.get("keyword_score"))
             return diversify_sources(results, match_count)
-        finally:
-            if cur is not None:
-                cur.close()
-            if conn is not None:
-                conn.close()
+
+        return run_query(search_keyword)
 
     embedding_start = time.perf_counter()
-    query_embedding = embedding_client.embed([query])[0]
+    query_embedding = embed_query()
     embedding_ms = (time.perf_counter() - embedding_start) * 1000
 
     embedding_param = json.dumps(query_embedding)
 
-    conn = None
-    cur = None
+    connect_start = time.perf_counter()
 
-    try:
-        connect_start = time.perf_counter()
-        conn = get_connection()
+    def search_vector(cur, vector_schema):
         connect_ms = (time.perf_counter() - connect_start) * 1000
-        cur = conn.cursor()
-
         execute_start = time.perf_counter()
 
         if mode == "vector":
             cur.execute(
-                VECTOR_SEARCH_SQL.replace("public.chunks", chunks_table).replace("{filters}", filter_sql),
+                _route_vector_sql(VECTOR_SEARCH_SQL, chunks_table, vector_schema).replace("{filters}", filter_sql),
                 (embedding_param, *filter_params, embedding_param, candidate_count),
             )
         else:
@@ -491,8 +548,7 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
                             .replace("to_tsquery('english', %s)", "to_tsquery('simple', %s)")
                             .replace("fts @@", "fts_simple @@"))
 
-            sql = text_sql
-            sql = sql.replace("public.chunks", chunks_table)
+            sql = _route_vector_sql(text_sql, chunks_table, vector_schema)
             sql = sql.replace("1.0 AS weight", "%s::double precision AS weight", 1)
             sql = sql.replace("1.0 AS weight", "%s::double precision AS weight", 1)
 
@@ -551,9 +607,13 @@ def search_chunks(query, match_count, embedding_client, mode="vector", filters=N
 
         return final_results
 
-    finally:
-        if cur is not None:
-            cur.close()
+    return run_query(search_vector)
 
-        if conn is not None:
-            conn.close()
+
+def _route_vector_sql(sql, table, vector_schema):
+    sql = sql.replace("public.chunks", table)
+    if vector_schema is not None:
+        # Publication may install pgvector outside the retrieval user's search path.
+        sql = sql.replace("::vector", f'::"{vector_schema}".vector')
+        sql = sql.replace("<=>", f'OPERATOR("{vector_schema}".<=>)')
+    return sql

@@ -1,0 +1,21 @@
+REVOKE ALL ON DATABASE eih_fixture FROM PUBLIC;
+CREATE ROLE fixture_owner LOGIN PASSWORD 'fixture-owner-only';
+CREATE ROLE fixture_app LOGIN PASSWORD 'fixture-app-only';
+CREATE ROLE fixture_variant LOGIN PASSWORD 'fixture-variant-only';
+GRANT CONNECT ON DATABASE eih_fixture TO fixture_owner, fixture_app, fixture_variant;
+GRANT CREATE ON DATABASE eih_fixture TO fixture_owner;
+CREATE SCHEMA extensions;
+CREATE EXTENSION vector WITH SCHEMA extensions VERSION '0.8.1';
+REVOKE ALL ON SCHEMA extensions FROM PUBLIC;
+GRANT USAGE ON SCHEMA extensions TO fixture_owner;
+CREATE SCHEMA fixture_identity;
+CREATE TABLE fixture_identity.marker AS
+    SELECT current_setting('cluster_name') AS fixture_id;
+REVOKE ALL ON SCHEMA fixture_identity FROM PUBLIC;
+GRANT USAGE ON SCHEMA fixture_identity TO fixture_owner, fixture_app, fixture_variant;
+GRANT SELECT ON fixture_identity.marker TO fixture_owner, fixture_app, fixture_variant;
+CREATE TABLE public.chunks (chunk_id text PRIMARY KEY, text text);
+INSERT INTO public.chunks VALUES ('upload', 'fixture competing upload');
+CREATE TABLE public.fixture_sentinel (id integer PRIMARY KEY);
+INSERT INTO public.fixture_sentinel VALUES (1);
+GRANT SELECT ON public.chunks, public.fixture_sentinel TO fixture_owner;

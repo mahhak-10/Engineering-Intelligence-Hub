@@ -16,11 +16,22 @@ from evaluation.staging import (
     configure_staging_database,
 )
 
+from evaluation.benchmark_routing import (
+    BenchmarkRoutingError,
+    add_benchmark_arguments,
+    bootstrap_benchmark_cli,
+    parse_benchmark_route,
+    validate_local_benchmark,
+)
+
+bootstrap_benchmark_cli()
+
 from backend.db import get_connection
-from backend.ingest.token_utils import count_tokens
-from scripts import build_chunks, reindex
+from scripts import reindex
+from evaluation.benchmark_publication import digest
+from evaluation.benchmark_reports import validate_report_comparison
 from evaluation.provenance import require_clean_tree
-from evaluation.run_eval import expected_report_filename
+from evaluation.run_eval import expected_report_filename, git_commit as git_code_version
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_PATH = ROOT / "evaluation" / "ablation_plan.json"
@@ -227,6 +238,33 @@ def make_specs(best_mode, keyword_mode):
     return specs
 
 
+def plan_frozen_variants(route, best_mode, keyword_mode, hybrid_leg):
+    """Bind each planned experiment to the verified local baseline and its recipes."""
+    validate_local_benchmark(ROOT)
+    code_version = git_code_version()
+    variants = []
+    for label, mode, config in make_specs(best_mode, keyword_mode):
+        chunking = {key: config[key] for key in ("chunk_size", "overlap", "header_prefix")}
+        identity = {
+            "format_version": 1,
+            "baseline": route.provenance(None),
+            "label": label,
+            "mode": mode,
+            "hybrid_keyword_mode": hybrid_leg if mode == "hybrid" else None,
+            "retrieval": {key: config[key] for key in ("top_k", "per_source_cap")},
+            "chunking_recipe": {**chunking, "builder_git_commit": code_version},
+            "embedding_recipe_sha256": route.provenance(None)["embedding_recipe_sha256"],
+        }
+        variant_digest = digest(identity)
+        variants.append({
+            **identity, "variant_sha256": variant_digest,
+            "schema": validate_ablation_schema(f"abl_{variant_digest[:8]}"),
+        })
+    if len({item["schema"] for item in variants}) != len(variants):
+        raise BenchmarkRoutingError("Frozen ablation namespaces collide")
+    return variants
+
+
 def create_variant_schema(schema, chunks_file, embedding_client, config_sha256, corpus_sha256):
     validate_ablation_schema(schema)
     if schema_exists(schema):
@@ -293,22 +331,11 @@ def store_eval_run(report, config):
         conn.close()
 
 
-def drop_ablation_schema(schema, connection_factory=get_connection):
-    """Explicitly remove one schema only after its exact abl_<hash> name is supplied."""
+def refuse_legacy_cleanup(schema):
     validate_ablation_schema(schema)
-    if not schema_exists(schema, connection_factory):
-        raise ValueError(f"Ablation schema {schema} does not exist; nothing was removed.")
-    conn = connection_factory()
-    cur = conn.cursor()
-    try:
-        cur.execute(f"DROP SCHEMA {schema} CASCADE")
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        cur.close()
-        conn.close()
+    # Existing run records do not contain a full variant identity and independent
+    # baseline, recipe and membership evidence suitable for deletion authorization.
+    raise ValueError("Automatic cleanup refused: legacy variants have no trusted deletion provenance")
 
 
 def write_invocation_state(path, state):
@@ -326,6 +353,9 @@ def append_completed_run(row, runs_path=RUNS_PATH):
 
 
 def run_one(label, mode, config, keyword_mode, client, commit, created_schemas, run_id):
+    from backend.ingest.token_utils import count_tokens
+    from scripts import build_chunks
+
     question_digest = hashlib.sha256(QUESTIONS_PATH.read_bytes()).hexdigest()
     variant_hash = hashlib.sha256(
         json.dumps({"label": label, "mode": mode, "keyword_mode": keyword_mode,
@@ -434,7 +464,7 @@ def run_one(label, mode, config, keyword_mode, client, commit, created_schemas, 
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--best-mode", choices=["vector", "hybrid", "keyword", "keyword_or", "keyword_identifier", "keyword_combined"], default="vector")
     parser.add_argument("--best-keyword-mode", choices=["keyword", "keyword_or", "keyword_identifier", "keyword_combined"], default="keyword_combined")
     parser.add_argument("--hybrid-keyword-mode", choices=["legacy", "or", "identifier", "combined"], default="combined")
@@ -451,8 +481,32 @@ def main():
     parser.add_argument("--validate-corrections-sha256")
     parser.add_argument("--validate-embedding-model")
     add_staging_argument(parser)
+    add_benchmark_arguments(parser)
     args = parser.parse_args()
-    if args.staging and (args.run or args.cleanup_schema):
+    try:
+        route = parse_benchmark_route(args)
+        if route is not None:
+            if args.run or args.cleanup_schema or args.confirm_cleanup:
+                raise BenchmarkRoutingError(
+                    "Frozen ablation writes, reuse and cleanup require an approved isolated variant role and integration"
+                )
+            if not args.validate_report:
+                print(json.dumps(plan_frozen_variants(
+                    route, args.best_mode, args.best_keyword_mode, args.hybrid_keyword_mode,
+                ), indent=2))
+                return
+    except BenchmarkRoutingError as exc:
+        parser.error(str(exc))
+    if args.cleanup_schema:
+        if not args.confirm_cleanup:
+            parser.error("--cleanup-schema requires --confirm-cleanup")
+        try:
+            refuse_legacy_cleanup(args.cleanup_schema)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.confirm_cleanup:
+        parser.error("--confirm-cleanup requires --cleanup-schema abl_<8 lowercase hex characters>")
+    if args.staging and args.run:
         configure_staging_database()
     if args.validate_report:
         if not all((args.validate_mode, args.validate_label, args.validate_commit)) or args.validate_source_cap is None:
@@ -461,7 +515,11 @@ def main():
         if args.validate_mode == "hybrid":
             config["hybrid_keyword_mode"] = args.hybrid_keyword_mode
         report = json.loads(args.validate_report.read_text(encoding="utf-8"))
-        validate_report(report, mode=args.validate_mode, config=config, schema=None,
+        if route is not None:
+            validate_report_comparison([report])
+            if report["metadata"].get("benchmark") != route.provenance(args.validate_mode):
+                parser.error("Report does not belong to the selected frozen publication")
+        validate_report(report, mode=args.validate_mode, config=config, schema=route.schema if route else None,
                         label=args.validate_label, commit=args.validate_commit,
                         questions=json.loads(QUESTIONS_PATH.read_text(encoding="utf-8")),
                         expected_corpus_sha256=args.validate_corpus_sha256,
@@ -469,16 +527,6 @@ def main():
                         expected_embedding_model=args.validate_embedding_model)
         print(f"Validated report: {args.validate_report}")
         return
-    if args.cleanup_schema:
-        if not args.confirm_cleanup:
-            parser.error("--cleanup-schema requires --confirm-cleanup")
-        schema = validate_ablation_schema(args.cleanup_schema)
-        drop_ablation_schema(schema)
-        print(f"Removed isolated schema {schema}")
-        return
-    if args.confirm_cleanup:
-        parser.error("--confirm-cleanup requires --cleanup-schema abl_<8 lowercase hex characters>")
-
     if args.run:
         require_clean_tree(ROOT)
 

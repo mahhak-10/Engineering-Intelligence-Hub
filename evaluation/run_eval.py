@@ -13,10 +13,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from evaluation.benchmark_routing import (
+    BenchmarkRoutingError,
+    add_benchmark_arguments,
+    bootstrap_benchmark_cli,
+    parse_benchmark_route,
+    require_benchmark_execution,
+    validate_local_benchmark,
+)
+from evaluation.benchmark_reports import atomic_write, load_frozen_progress
 from evaluation.staging import (
     add_staging_argument,
     configure_staging_database,
 )
+
+bootstrap_benchmark_cli()
 
 from backend.embedding_client import EmbeddingClient
 from backend.retrieval import search_chunks
@@ -433,7 +444,7 @@ def breakdown(items, key_function):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Evaluate Engineering Intelligence Hub retrieval."
+        description="Evaluate Engineering Intelligence Hub retrieval.", allow_abbrev=False
     )
 
     parser.add_argument(
@@ -456,10 +467,29 @@ def main():
     parser.add_argument("--hybrid-label")
     parser.add_argument("--chunk-config", type=Path)
     add_staging_argument(parser)
+    add_benchmark_arguments(parser)
 
     args = parser.parse_args()
+    benchmark_options = {}
+    benchmark_metadata = {}
+    try:
+        benchmark = parse_benchmark_route(args)
+        if benchmark is not None:
+            if args.chunks_file != ROOT / "data" / "chunks.jsonl" or args.chunk_config is not None:
+                raise BenchmarkRoutingError("Frozen benchmark retrieval requires the approved corpus artifacts")
+            benchmark_options = {
+                "benchmark": benchmark,
+                "benchmark_connection_factory": require_benchmark_execution(benchmark),
+            }
+            benchmark_metadata = {"benchmark": benchmark.provenance(args.mode)}
+        else:
+            retrieval.validate_schema_name(args.schema)
+    except ValueError as exc:
+        parser.error(str(exc))
     require_clean_tree(ROOT)
-    if args.staging:
+    if benchmark is not None and args.mode in retrieval.KEYWORD_MODES:
+        validate_local_benchmark(ROOT)
+    if args.staging and benchmark is None:
         configure_staging_database()
     mode = args.mode
     if args.top_k < 1:
@@ -471,8 +501,9 @@ def main():
         if args.max_chunks_per_source < 0:
             raise ValueError("max_chunks_per_source cannot be negative")
         retrieval.MAX_CHUNKS_PER_SOURCE = args.max_chunks_per_source
-    if args.output_dir is not None:
-        RESULTS_DIR = args.output_dir
+    output_dir = args.output_dir or RESULTS_DIR
+    if benchmark is not None:
+        output_dir = output_dir / benchmark.schema
 
     with QUESTIONS_FILE.open("r", encoding="utf-8") as file:
         questions = json.load(file)
@@ -487,9 +518,9 @@ def main():
         chunk_count = sum(1 for line in corpus_stream if line.strip())
     corpus_sha256 = sha256_file(corpus_path)
 
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    client = None if mode in retrieval.KEYWORD_MODES else EmbeddingClient()
+    client = None if benchmark is not None or mode in retrieval.KEYWORD_MODES else EmbeddingClient()
     scored = []
 
     cap = retrieval.MAX_CHUNKS_PER_SOURCE
@@ -497,6 +528,9 @@ def main():
         json.loads(args.chunk_config.read_text(encoding="utf-8"))
         if args.chunk_config else None
     )
+    llm_base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+    llm_provider = urlparse(llm_base_url).hostname or "unknown"
+    llm_model = os.getenv("LLM_MODEL", "gpt-4o-mini")
     checkpoint_meta = {
         "mode": mode,
         "cap": cap,
@@ -504,7 +538,8 @@ def main():
         "question_sha256": sha256_file(QUESTIONS_FILE),
         "corpus_sha256": corpus_sha256,
         "run_label": args.run_label,
-        "embedding_model": getattr(client, "model_name", "none"),
+        "embedding_model": (expected_embedding_model(mode) if benchmark is not None
+                            else getattr(client, "model_name", "none")),
         "hybrid_keyword_mode": args.hybrid_keyword_mode,
         "vector_weight": args.vector_weight,
         "keyword_weight": args.keyword_weight,
@@ -514,11 +549,54 @@ def main():
         "corrections_sha256": sha256_file(args.corrections) if args.corrections else None,
         "chunk_config": chunk_config,
     }
-    checkpoint_path = RESULTS_DIR / (
-        f".{mode}_cap{cap}_{checkpoint_identity(checkpoint_meta)}.progress.json"
+    corrections = (
+        json.loads(args.corrections.read_text(encoding="utf-8")).get("corrections", {})
+        if args.corrections else {}
     )
-    scored = load_checkpoint(checkpoint_path, checkpoint_meta, questions,
-                             lambda message: print(message, flush=True))
+    if benchmark is not None:
+        checkpoint_meta.update({
+            **benchmark_metadata,
+            "report_format_version": 1,
+            "schema": benchmark.schema,
+            "variant": None,
+            "candidate_multiplier": retrieval.CANDIDATE_MULTIPLIER,
+            "rrf_k": (retrieval.RRF_K if args.rrf_k is None else args.rrf_k),
+            "threshold": None,  # This runner measures retrieval and does not apply abstention.
+            "llm_provider": llm_provider,
+            "llm_model": llm_model,
+            "answer_evaluation": False,
+        })
+        benchmark_options["benchmark_connection_factory"].preflight()
+    if benchmark is not None:
+        filename = expected_report_filename(mode, cap, args.run_label, args.hybrid_label)
+        final_path = output_dir / filename
+        checkpoint_path = output_dir / f".{final_path.stem}.progress.json"
+        if final_path.exists():
+            try:
+                prior = json.loads(final_path.read_text(encoding="utf-8"))
+                valid, _ = validate_checkpoint(
+                    {**prior["metadata"]["execution"], "questions": prior["questions"]},
+                    checkpoint_meta, questions,
+                )
+                if not valid or len(prior["questions"]) != len(questions):
+                    raise ValueError
+            except (OSError, ValueError, TypeError, KeyError):
+                raise BenchmarkRoutingError("Existing frozen benchmark report has incompatible provenance") from None
+        scored = load_frozen_progress(
+            checkpoint_path, checkpoint_meta, questions, corrections, validate_checkpoint,
+        )
+
+        def save_progress():
+            atomic_write(checkpoint_path, json.dumps({**checkpoint_meta, "questions": scored}, indent=2))
+    else:
+        checkpoint_path = output_dir / (
+            f".{mode}_cap{cap}_{checkpoint_identity(checkpoint_meta)}.progress.json"
+        )
+        scored = load_checkpoint(checkpoint_path, checkpoint_meta, questions,
+                                 lambda message: print(message, flush=True))
+
+        def save_progress():
+            write_checkpoint(checkpoint_path, checkpoint_meta, scored)
 
     try:
         for index, question in enumerate(
@@ -538,6 +616,7 @@ def main():
                         keyword_weight=args.keyword_weight,
                         rrf_k=args.rrf_k,
                         schema_name=args.schema,
+                        **benchmark_options,
                     )
                     last_error = None
                     break
@@ -549,7 +628,7 @@ def main():
                             flush=True,
                         )
             if last_error is not None:
-                write_checkpoint(checkpoint_path, checkpoint_meta, scored)
+                save_progress()
                 raise last_error
 
             latency_ms = (time.perf_counter() - start) * 1000
@@ -559,13 +638,12 @@ def main():
             )
             # Corrected source labels are evaluated from the same retrieval rows.
             if args.corrections:
-                correction_doc = json.loads(args.corrections.read_text(encoding="utf-8"))
-                correction = correction_doc.get("corrections", {}).get(question["id"])
+                correction = corrections.get(question["id"])
                 scored[-1]["corrected"] = score_question(
                     question, results, latency_ms,
                     correction.get("expected_sources") if correction else None,
                 )
-            write_checkpoint(checkpoint_path, checkpoint_meta, scored)
+            save_progress()
 
             rank = scored[-1]["first_relevant_rank"]
             status = (
@@ -581,7 +659,7 @@ def main():
             )
 
     finally:
-        if client is not None:
+        if client is not None and client.cache is not None:
             client.cache.close()
 
     answerable = [
@@ -621,12 +699,13 @@ def main():
     ]
 
     model_name = expected_embedding_model(mode)
-    llm_base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
-    llm_provider = urlparse(llm_base_url).hostname or "unknown"
-    llm_model = os.getenv("LLM_MODEL", "gpt-4o-mini")
+    if benchmark is not None:
+        benchmark_options["benchmark_connection_factory"].preflight()
+        benchmark_metadata["execution"] = checkpoint_meta
 
     report = {
         "metadata": {
+            **benchmark_metadata,
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
             "git_commit": git_commit(),
             "evaluation_file": "evaluation/questions.json",
@@ -653,7 +732,7 @@ def main():
                 "vector_weight": args.vector_weight if mode == "hybrid" else None,
                 "keyword_weight": args.keyword_weight if mode == "hybrid" else None,
                 "rrf_k": (args.rrf_k or retrieval.RRF_K) if mode == "hybrid" else None,
-                "schema": args.schema,
+                "schema": benchmark.schema if benchmark is not None else args.schema,
                 "run_label": args.run_label or None,
                 "chunk_config": chunk_config,
                 "llm_provider": llm_provider,
@@ -791,15 +870,10 @@ def main():
             raise ValueError("hybrid_label may contain only letters, digits, underscore, and hyphen")
         report_title = f"Hybrid Retrieval Evaluation ({args.hybrid_label})"
 
-    json_path = RESULTS_DIR / expected_report_filename(
+    json_path = output_dir / expected_report_filename(
         mode, cap, args.run_label, args.hybrid_label
     )
     md_path = json_path.with_suffix(".md")
-
-    json_path.write_text(
-        json.dumps(report, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
 
     lines = [
         f"# {report_title}",
@@ -896,10 +970,8 @@ def main():
             "",
         ]
 
-    md_path.write_text(
-        "\n".join(lines) + "\n",
-        encoding="utf-8",
-    )
+    atomic_write(md_path, "\n".join(lines) + "\n")
+    atomic_write(json_path, json.dumps(report, indent=2, ensure_ascii=False))
 
     print("\nEvaluation complete.")
     print(f"Mode: {mode}")

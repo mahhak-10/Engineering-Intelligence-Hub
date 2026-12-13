@@ -7,7 +7,7 @@ Phase 1 runs the frozen retrieval benchmark (45 questions: 33 answerable and 12 
 - `evaluation.run_eval` reads questions/corpus and the selected database chunks, and writes JSON/Markdown plus resumable progress files under ignored `evaluation/results/`. Its retrieval queries are read-only.
 - `evaluation.run_ablation --run` builds chunk files, creates one `abl_<8-hex>` schema per variant, inserts that variant's chunks and identity metadata, runs evaluation, and appends completed results to shared `public.eval_runs`. `store_eval_run` uses INSERT only; it does not replace or truncate prior evaluation history. Additional provenance is stored in the existing `config` JSON field (commit, schema, variant, model, fingerprints and timestamp); no database migration is implied.
 - The preflight SQL in `scripts/run_phase1.ps1` is read-only and requires both `public.chunks` and `public.chunks_backup_20261106` to have exactly 641 rows.
-- `--cleanup-schema abl_<8-hex> --confirm-cleanup` explicitly drops only the exact named ablation schema with CASCADE, after verifying it exists. Check the schema and its saved report first. Cleanup is never automatic.
+- `--cleanup-schema abl_<8-hex> --confirm-cleanup` refuses existing legacy variants before opening a connection. Existing run records lack the independently trusted full identity and membership needed for deletion. Frozen ablation cleanup remains blocked.
 
 ## Run requirements and order
 
@@ -33,6 +33,131 @@ The 18 variants cover chunk size (300/500/800), overlap (0/50/100), header prefi
 Automated tests cover checkpoint validation, report validation/selection, schema name safety, schema collision detection, and write ordering using mocks. They do not connect to Supabase, prove provider behavior, run live retrieval metrics, execute full ablations, or validate deployment configuration. E2E browser tests mock the API and do not exercise a live LLM.
 
 ## Staging target guard and read-only preflight
+
+### Verified frozen benchmark execution
+
+Checkpoint validation passed 765 full offline tests, 358 focused tests,
+21 of 21 disposable PostgreSQL cases, 372 of 372 byte-exact model comparisons,
+and 8 of 8 actual model vector round trips. Ownership-verified cleanup of the
+disposable fixtures completed. Live staging publication and frozen ablation
+execution remain pending.
+
+Step 99.1.13C.3 passed synthetic Windows CPU reproducibility and the
+disposable PostgreSQL binary round trip. The approved client still encodes
+and runs one unpadded sequence at a time, including inside the 32-document
+publication loop. Keep the approved runtime and byte-exact vector contract.
+See the [recorded reproducibility result](../integration/pgvector/README.md#step-99113c3-result).
+
+The standalone staging preflight, retrieval evaluator and keyword diagnostic
+accept `--frozen-benchmark --publication-sha256 <full-approved-digest>`.
+The only approved publication selects `bench_38ed314c813d561b`.
+The explicit route excludes `--schema` and never selects public relations.
+Application retrieval retains its existing public default. The standalone
+preflight without flags retains its legacy public coverage checks.
+
+The frozen route remains gated in code before staging configuration, model
+initialization or I/O against a database. Changing the gate requires separate
+review after the disposable integration checks below. The schema is awaiting
+publication. The current verifier reuses the owner-only publication policy.
+Approve the effective evaluation role and its PostgreSQL privileges before
+enabling execution. A dedicated least-privilege reader requires an explicitly
+reviewed catalog and ACL contract. The existing owner and administrator trust
+assumptions still apply.
+
+The connection adapter revalidates the clean committed local corpus and
+approved recipe. It derives the expected 641 vectors independently from the
+approved, hash-pinned model and tokenizer on CPU, with the embedding cache
+disabled. This local work happens once per adapter, before opening a
+transaction. The keyword diagnostic still requires this **publication proof**.
+It does not construct a query embedding client. Vector and hybrid searches
+also use the approved recipe for their query embeddings. The adapter owns and
+lazily initializes that query client.
+
+The current PowerShell runner starts 15 independent Python processes for
+preflight, diagnostics and 13 sweeps. With 641 chunks each, it would derive
+9,615 document vectors. A future single-process evaluator should construct one
+run-scoped adapter, derive expectations from the pinned local assets, and
+retain them in memory under the full publication, corpus and recipe identities.
+Each operation must still independently check the active and backup vectors
+against those expectations inside its own verified snapshot. Close each
+transaction before provider work. Do not persist a database-driven expectation
+cache or bypass resume identity checks. Keep the byte-exact comparisons.
+
+Each operation uses its own staging connection and transaction. With pg8000
+autocommit off, the first application SQL is
+`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`. The adapter
+checks the mode, verifies authorization and marker on that connection,
+and checks the isolation level before inspecting the publication. The
+existing staging helpers validate endpoint binding, TLS and roles. The same
+transaction verifies the schema, table definitions, constraints and ACLs,
+44 documents, 641 active and 641 backup rows, source coverage, text hashes,
+generated search projections and finite unit-norm 384-dimensional vectors.
+It compares both vector relations against the independently derived float32
+wire hashes. Catalog, membership and parity inspection alone is structural
+evidence. Even matching metadata and matching backups can both be forged.
+
+The benchmark adapter exposes search, keyword counts, source lookup and
+preflight as data-only operations. It validates primitive inputs, binds data
+values as SQL parameters and materializes results before cleanup. Repository
+code owns SQL templates, the driver cursor and transaction control. Python's
+private methods mark the supported API boundary. Arbitrary code in the same
+interpreter remains trusted.
+
+Retrieval uses the verifier's cursor and snapshot. Both hybrid branches and
+their final join use the approved relation. Repeatable read keeps ordinary
+concurrent writes outside the operation's snapshot. Once read, the relations
+also carry PostgreSQL read locks until rollback. Each new operation, including
+before resume and before final output, must pass full verification again.
+Calls do not share a run-long transaction. The runner rolls back and closes
+after each operation, before any downstream provider call. Transaction
+isolation and read locks must be confirmed against the real driver and server.
+Privileged DDL, extension replacement, role changes and administrator activity
+remain operational trust boundaries. Schedule a privileged-change freeze
+during evaluation.
+
+A missing or corrupt copy is a verification failure. The evaluation runner
+has no repair path. Preserve the original namespace and its evidence. Any
+recovery requires explicit write approval, trusted frozen artifacts and
+independent rederivation from approved assets. If the content-addressed
+namespace is occupied, review a distinct recovery identity and namespace with
+an explicit link to the original publication. Do not reuse the occupied
+namespace or change the approved digest convention implicitly.
+
+Frozen progress files live beside the schema-specific reports. A saved
+checkpoint must match the full baseline and recipe, frozen questions and
+corrections, retrieval settings and fusion, provider/model labels, evaluation
+commit, variant slot and report format version. This runner measures retrieval
+without an answer-evaluation provider call or abstention threshold. Saved
+question IDs must form a duplicate-free prefix of the current question set.
+Rank records and corrected results are checked before reuse. Each report file
+is replaced atomically. Comparisons check baseline and execution provenance
+and require explicit experimental differences. Legacy recorded vector scores
+are excluded from frozen summaries.
+
+The Phase 1 PowerShell runner accepts
+`-Staging -FrozenBenchmark -PublicationSha256 <full-approved-digest>`.
+It requires a successful schema-scoped preflight with exact active and backup
+counts before the diagnostic or any sweep. The manifest binds the publication.
+Report validation checks the same route. The frozen runner stops before
+legacy ablation writes.
+
+`evaluation.run_ablation --frozen-benchmark --publication-sha256 <digest> --dry-run`
+produces the 18 planned variant identities from the approved local baseline.
+Each binds the full baseline publication, the chunking parameters and builder
+version, retrieval parameters and approved embedding recipe, and an isolated
+`abl_<8 lowercase hex>` namespace. The dry run validates the local baseline.
+It cannot attest a database publication or existing variant. Frozen builds,
+execution, reuse and cleanup stay blocked pending approval of variant
+permissions and integration. Their future database contract requires
+verification before and after each operation, exact variant metadata and
+actual row/vector integrity before reuse, and retrieval scoped to the
+validated variant for both candidate branches. Keep variant writers unable
+to edit or drop baseline and backup relations. Require a distinct approved
+recipe for any model-changing variant. Treat namespace collisions as errors.
+Cleanup must verify the exact variant's identity and scope, reject outside
+dependencies and leave unrelated namespaces intact.
+
+### Offline provisioning preview
 
 Run `python -B -m evaluation.provision_staging_corpus` from a checkout that
 contains the utility for an **offline preview**. It checks the manifest, chunk
@@ -185,9 +310,8 @@ policy intentionally permits no ordinary evaluator access yet. A dedicated
 evaluator and an explicit read-only permission policy require separate
 administrative review. The loader creates no roles and grants no privileges.
 
-Proposed disposable fixture for separate approval: PostgreSQL 16 with
-`pgvector/pgvector:0.8.1-pg16-bookworm`, pinned to its registry digest at
-approval time, with the extension installed in `extensions`. Use a private
+The [disposable integration fixture](../integration/pgvector/README.md) is prepared for separate approval. It uses PostgreSQL 16 with
+`pgvector/pgvector:0.8.1-pg16-bookworm`, pinned to its verified Linux/amd64 manifest, with the extension installed in `extensions`. Use a private
 Docker network without egress or published ports, synthetic credentials,
 and a test-only connection adapter. Keep the staging target guard unchanged.
 Test pg8000 access modes, schema and table locks with competing sessions,
@@ -199,6 +323,22 @@ a seeded public sentinel. Verify rejection before DDL and an unchanged
 sentinel and upload rows. Exercise partial-insert rollback and lost-commit
 recovery with fresh independent verification. Test the operational
 privileged-change freeze separately from cooperative lock contention.
+Extend that integration fixture to exercise the verified reader with actual
+pg8000. Verify the first application statement, `SHOW` results, rollback on
+every path, and same-connection role/marker and TLS failure handling. Seed
+similarly named public, benchmark and variant rows and verify isolation for
+both hybrid legs, with pgvector outside the default search path. In a second
+session, write before verification, commit after verification but before
+retrieval, and attempt concurrent DDL or a destructive table operation. Check
+that verified reads remain snapshot-consistent or abort, and a new operation
+rejects drift. Exercise missing or changed backup, constraint and grant drift,
+fingerprinted resume after a failed operation, and comparison refusal after
+changing an undeclared setting. Before enabling variants, approve a distinct
+writer and test grants, cross-schema dependencies, collision refusal,
+independent vector checks, safe cleanup, and a baseline/backup sentinel check
+before and after all experiments. Exercise operator controls for privileged
+activity and verify no write or commit can flow through the reader.
+
 Mocked tests do not establish actual PostgreSQL privilege, locking, or
 transaction behavior. Do not pull or start the fixture without approval.
 

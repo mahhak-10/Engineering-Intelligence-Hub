@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from evaluation.benchmark_reports import validate_report_comparison
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -12,14 +14,18 @@ def main():
     parser.add_argument("--result", action="append", required=True, help="label=path; repeat per run")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--identifier-questions", type=Path, default=ROOT / "evaluation" / "keyword_questions.md")
+    parser.add_argument("--allow-difference", action="append", default=[])
     args = parser.parse_args()
     reports = {}
     for spec in args.result:
         label, separator, filename = spec.partition("=")
         if not separator or not label:
             parser.error("each --result must be label=path")
+        if label in reports:
+            parser.error("result labels must be unique")
         report = json.loads(Path(filename).read_text(encoding="utf-8"))
         reports[label] = report
+    validate_report_comparison(list(reports.values()), experimental_fields=args.allow_difference)
     question_rows = {
         label: {row["id"]: row for row in report["questions"]}
         for label, report in reports.items()

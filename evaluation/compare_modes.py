@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from evaluation.benchmark_reports import validate_report_comparison
+
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ("vector", "hybrid", "keyword")
 CAPS = {"2": "cap2", "0": "cap0"}
@@ -35,6 +37,10 @@ def main():
             path, report = load_report(args.results_dir, mode, cap_tag)
             reports[mode] = report
             paths[mode] = str(path)
+        validate_report_comparison(
+            list(reports.values()),
+            experimental_fields=("mode", "embedding_model", "hybrid_keyword_mode"),
+        )
         hashes = {r["metadata"]["git_commit"] for r in reports.values()}
         if len(hashes) != 1:
             raise ValueError(f"Result files use different snapshots: {hashes}")

@@ -323,16 +323,31 @@ def test_cleanup_requires_confirmation_flag(monkeypatch):
         run_ablation.main()
 
 
-def test_cleanup_refuses_nonexistent_schema_before_drop():
-    class Cursor:
-        def execute(self, *args): pass
-        def fetchone(self): return (False,)
-        def close(self): pass
-    class Connection:
-        def cursor(self): return Cursor()
-        def close(self): pass
-    with pytest.raises(ValueError, match="does not exist"):
-        run_ablation.drop_ablation_schema("abl_1234abcd", lambda: Connection())
+@pytest.mark.parametrize("namespace", [
+    "abl_1234abcd", "abl_deadbeef", "public", "bench_38ed314c813d561b", "pg_catalog",
+    "information_schema", "eih_staging_identity", "abl_1234abcd;DROP SCHEMA public",
+])
+def test_cleanup_refuses_without_independent_provenance(monkeypatch, namespace):
+    monkeypatch.setattr("sys.argv", [
+        "run_ablation", "--staging", "--cleanup-schema", namespace, "--confirm-cleanup",
+    ])
+    monkeypatch.setattr(run_ablation, "get_connection", lambda: pytest.fail("database opened"))
+    monkeypatch.setattr(run_ablation, "schema_exists", lambda *_: pytest.fail("inspected target metadata"))
+    monkeypatch.setattr(run_ablation, "configure_staging_database", lambda: pytest.fail("configured staging"))
+    with pytest.raises(SystemExit) as exc:
+        run_ablation.main()
+    assert exc.value.code == 2
+
+
+def test_cleanup_flags_cannot_fall_through_to_legacy_run(monkeypatch):
+    monkeypatch.setattr("sys.argv", [
+        "run_ablation", "--staging", "--run", "--cleanup-schema", "abl_1234abcd", "--confirm-cleanup",
+    ])
+    monkeypatch.setattr(run_ablation, "configure_staging_database", lambda: pytest.fail("configured staging"))
+    monkeypatch.setattr(run_ablation, "run_one", lambda *_: pytest.fail("started a variant"))
+    with pytest.raises(SystemExit) as exc:
+        run_ablation.main()
+    assert exc.value.code == 2
 
 
 def test_cleanup_confirmation_without_schema_is_rejected(monkeypatch):
