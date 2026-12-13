@@ -1,0 +1,716 @@
+import copy
+import re
+
+import pytest
+
+from evaluation import benchmark_publication as db
+from evaluation import provision_staging_corpus as loader
+from evaluation.benchmark_corpus import PROJECT_ROOT, benchmark_identity
+from evaluation.staging import resolve_staging_database
+from tests.test_staging_preflight import DIRECT_URL, IDENTITY_MARKER, POOLER_URL, PROJECT_REF
+
+
+@pytest.fixture
+def local():
+    approval = loader.load_approval(PROJECT_ROOT, loader.APPROVED_CORPUS)
+    schema, publication_digest = benchmark_identity(loader.APPROVED_CORPUS, loader.APPROVED_RECIPE)
+    documents = [{"path": "knowledge_base/a", "repo": "fixture", "type": "doc"}]
+    chunks = [{
+        "chunk_id": "a" * 64, "content_hash": "a" * 64, "source_path": documents[0]["path"],
+        "repo": "fixture", "doc_type": "doc", "heading_path": None, "symbol": None,
+        "start_line": 1, "end_line": 1, "text": "private body used only in fixture",
+    }]
+    publication = db.Publication(
+        schema, publication_digest, loader.APPROVED_CORPUS, loader.APPROVED_RECIPE, 1,
+        db.Membership.from_corpus(documents, chunks),
+    )
+    return loader.LocalPublication("f" * 40, approval, publication, chunks)
+
+
+def state(local, kind="absent"):
+    membership = local.publication.membership
+    complete = kind == "complete"
+    return db._state(
+        kind, ["extensions", "0.8.0"], list(db.RELATIONS) if complete else [],
+        [kind], documents=[row[0] for row in membership.documents] if complete else [],
+        chunks=[row[0] for row in membership.chunks] if complete else [],
+        conflicts=("relation conflict",) if kind == "conflict" else (),
+    )
+
+
+SAFE_HOOKS = {"fingerprint": db.digest([[["origin", None, True]], []]), "relevant_enabled": 0}
+
+
+def plan_for(local, target, destination):
+    return loader._plan(local, target, destination, SAFE_HOOKS)
+
+
+class Cursor:
+    def __init__(self, connection):
+        self.connection = connection
+        self.value = None
+
+    def execute(self, sql, params=()):
+        self.connection.calls.append(("sql", sql, params))
+        if sql == "SHOW transaction_read_only":
+            self.value = [self.connection.mode]
+        elif "current_database()" in sql:
+            self.value = self.connection.roles
+        elif "project_identity" in sql:
+            self.value = self.connection.markers
+        elif "pg_stat_ssl" in sql:
+            self.value = None
+        elif "pg_try_advisory_xact_lock" in sql:
+            self.value = [self.connection.locked]
+        elif "current_setting('session_replication_role')" in sql:
+            self.value = self.connection.hook_settings
+        elif "FROM pg_catalog.pg_event_trigger" in sql:
+            if self.connection.hook_error:
+                raise OSError("private catalog query details")
+            self.value = self.connection.hooks
+
+    def executemany(self, sql, params):
+        self.connection.calls.append(("batch", sql, params))
+
+    def fetchone(self):
+        return self.value
+
+    def fetchall(self):
+        return self.value
+
+    def close(self):
+        self.connection.calls.append(("cursor close",))
+
+
+class Connection:
+    autocommit = False
+
+    def __init__(self, target):
+        self.calls = []
+        self.mode = "off"
+        self.client_tls_version = "TLSv1.3"
+        self.staging_endpoint = target.endpoint
+        self.roles = ["postgres", "postgres", "postgres"]
+        self.markers = [["engineering-hub-staging", PROJECT_REF, IDENTITY_MARKER]]
+        self.locked = True
+        self.commit_error = False
+        self.rollback_error = False
+        self.close_error = False
+        self.hook_settings = [["origin", None, True]]
+        self.hooks = []
+        self.hook_error = False
+
+    def cursor(self):
+        return Cursor(self)
+
+    def commit(self):
+        self.calls.append(("commit",))
+        if self.commit_error:
+            raise OSError("private transport error")
+
+    def rollback(self):
+        self.calls.append(("rollback",))
+        if self.rollback_error:
+            raise OSError("private rollback error")
+
+    def close(self):
+        self.calls.append(("close",))
+        if self.close_error:
+            raise OSError("private closure error")
+
+
+@pytest.fixture
+def environment(local, monkeypatch):
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    monkeypatch.setenv("EIH_STAGING_IDENTITY_MARKER", IDENTITY_MARKER)
+    monkeypatch.setattr(loader, "_load_local", lambda _root: local)
+    monkeypatch.setattr(loader, "_configured_pooler", lambda: target)
+    monkeypatch.setattr(loader, "_checkpoint", lambda _root: local.checkpoint)
+    connection = Connection(target)
+    connects = []
+
+    def connect():
+        connects.append(connection)
+        return connection
+
+    monkeypatch.setattr("backend.db.get_connection", connect)
+    return target, connection, connects
+
+
+def test_preview_validates_exact_approval_without_database(environment, monkeypatch):
+    _, _, connects = environment
+
+    def forbidden(*args):
+        pytest.fail("Offline preview must not configure staging or load embeddings")
+
+    monkeypatch.setattr(loader, "_configured_pooler", forbidden)
+    monkeypatch.setattr(loader, "_prepare", forbidden)
+    preview = loader.build_preview()
+    assert preview["embedding_recipe_status"] == "approved"
+    assert preview["embedding_recipe_sha256"] == loader.APPROVED_RECIPE
+    assert not connects
+
+
+@pytest.mark.parametrize("argv", [
+    ["--ins", "--plan-out", "fixture.json"],
+    ["--inspect-staging", "--apply"],
+    ["--apply", "--plan", "fixture.json"],
+    ["--plan-out", "fixture.json"],
+])
+def test_cli_rejects_ambiguous_modes(argv, environment, capsys):
+    _, _, connects = environment
+    with pytest.raises(SystemExit) as failure:
+        loader.main(argv)
+    assert failure.value.code == 2
+    assert "Invalid provisioning arguments" in capsys.readouterr().err
+    assert not connects
+
+
+@pytest.mark.parametrize("key", ["corpus_sha256", "recipe_sha256", "recipe"])
+def test_rejects_modified_approval(tmp_path, key):
+    approval = loader.load_approval(PROJECT_ROOT, loader.APPROVED_CORPUS)
+    if key == "recipe":
+        approval[key]["query_input"] = "unexpected new prefix"
+    else:
+        approval[key] = "0" * 64
+    file = tmp_path / loader.APPROVAL_FILE
+    file.parent.mkdir()
+    file.write_bytes(db.canonical_json(approval))
+    with pytest.raises(db.PublicationError, match="reviewed approval"):
+        loader.load_approval(tmp_path, loader.APPROVED_CORPUS)
+
+
+def test_plan_read_only_and_sanitized(local, environment, monkeypatch):
+    target, connection, connects = environment
+    connection.mode = "on"
+
+    def inspect(cursor, publication):
+        assert cursor.connection is connection
+        assert publication == local.publication
+        assert any("project_identity" in call[1] for call in connection.calls if call[0] == "sql")
+        return state(local)
+
+    monkeypatch.setattr(loader, "inspect_destination", inspect)
+    plan = loader.inspect_staging(PROJECT_ROOT)
+    assert connects == [connection]
+    assert connection.calls[0][1].endswith("REPEATABLE READ, READ ONLY")
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+    assert plan == plan_for(local, target, state(local))
+    assert plan["independent_embeddings_verified"] is False
+    encoded = db.canonical_json(plan)
+    for private in (IDENTITY_MARKER, POOLER_URL, local.chunks[0]["text"]):
+        assert private.encode() not in encoded
+
+
+@pytest.mark.parametrize("field", ["schema", "git_commit", "recipe_sha256", "corpus_sha256", "chunks", "target"])
+def test_valid_digest_cannot_authorize_modified_plan(local, environment, field):
+    target, _, connects = environment
+    plan = plan_for(local, target, state(local))
+    plan[field] = "bad; DROP SCHEMA public"
+    with pytest.raises(db.PublicationError, match="does not match this checkpoint"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan))
+    assert not connects
+
+
+@pytest.mark.parametrize("approved_digest", ["bad", "0" * 64])
+def test_invalid_plan_approval_never_connects(local, environment, approved_digest):
+    target, _, connects = environment
+    plan = plan_for(local, target, state(local))
+    with pytest.raises(db.PublicationError, match="approval digest|approved digest"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, approved_digest)
+    assert not connects
+
+
+def test_checkout_changed_during_preparation_prevents_connection(local, environment, monkeypatch):
+    target, _, connects = environment
+    plan = plan_for(local, target, state(local))
+    monkeypatch.setattr(loader, "_prepare", lambda *_: ["fixture prepared embeddings"])
+    monkeypatch.setattr(loader, "_checkpoint", lambda *_: "a" * 40)
+    with pytest.raises(db.PublicationError, match="checkout changed"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan))
+    assert not connects
+
+
+def test_malformed_plan_numbers_cannot_reach_checkout_or_database(local, environment):
+    target, _, connects = environment
+    plan = plan_for(local, target, state(local))
+    plan["version"] = float("inf")
+    with pytest.raises(db.PublicationError, match="serialized canonically"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, "a" * 64)
+    assert not connects
+
+
+def test_wrong_runtime_recipe_is_rejected_before_embedding(local, monkeypatch):
+    class Client:
+        def __init__(self, **kwargs):
+            self.embedding_recipe = local.approval["recipe"]
+            self.embedding_recipe_sha256 = "b" * 64
+
+        def embed(self, text):
+            pytest.fail("Wrong runtime was used to prepare a corpus embedding")
+
+    monkeypatch.setattr("backend.embedding_client.EmbeddingClient", Client)
+    with pytest.raises(db.PublicationError, match="runtime does not match"):
+        loader._prepare(local, PROJECT_ROOT)
+
+
+def test_conflicting_plan_never_connects(local, environment):
+    target, _, connects = environment
+    plan = plan_for(local, target, state(local, "conflict"))
+    with pytest.raises(db.PublicationError, match="conflicting destination"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan))
+    assert not connects
+
+
+@pytest.mark.parametrize("url", [DIRECT_URL, "postgresql://postgres:fixture@db.example.invalid:5432/postgres"])
+def test_configured_pooler_rejects_direct_and_unapproved_targets(monkeypatch, url):
+    monkeypatch.setenv("EIH_STAGING_DATABASE_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises((db.PublicationError, loader.StagingConfigurationError)):
+        loader._configured_pooler()
+    assert loader.os.environ["PYTHON_DOTENV_DISABLED"] == "1"
+
+
+@pytest.mark.parametrize("writable, actual", [(True, "on"), (False, "off")])
+def test_fails_access_mode_before_destination(environment, writable, actual):
+    target, connection, _ = environment
+    connection.mode = actual
+    with pytest.raises(db.PublicationError, match="access mode"):
+        loader._transaction(target, writable=writable, action=lambda _: pytest.fail("destination touched"))
+    queries = [call[1] for call in connection.calls if call[0] == "sql"]
+    if writable:
+        assert queries.index("SELECT current_database(), session_user, current_user") < queries.index(
+            "SHOW transaction_read_only"
+        )
+    else:
+        assert not any("current_database" in query for query in queries)
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+@pytest.mark.parametrize("problem", ["role", "marker", "endpoint"])
+def test_actual_connection_identity_failure_prevents_writes(environment, problem):
+    target, connection, connects = environment
+    if problem == "role":
+        connection.roles = ["wrong database", "postgres", "postgres"]
+    elif problem == "marker":
+        connection.markers = [["engineering-hub-staging", PROJECT_REF, "B" * 43]]
+    else:
+        connection.staging_endpoint = resolve_staging_database(
+            {"EIH_STAGING_DATABASE_URL": DIRECT_URL}
+        ).endpoint
+    with pytest.raises(db.PublicationError, match="identity verification") as error:
+        loader._transaction(target, writable=True, action=lambda _: pytest.fail("write allowed"))
+    assert connects == [connection]
+    assert IDENTITY_MARKER not in str(error.value)
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+@pytest.fixture
+def mock_apply(local, environment, monkeypatch):
+    target, connection, connects = environment
+    statuses = [state(local)]
+    publishes = []
+
+    def inspect(cursor, publication, *, lock_existing):
+        assert cursor.connection is connection and lock_existing
+        assert any("project_identity" in call[1] for call in connection.calls if call[0] == "sql")
+        assert any("pg_try_advisory" in call[1] for call in connection.calls if call[0] == "sql")
+        assert publication == local.publication
+        return statuses[0]
+
+    def publish(cursor, publication, prepared, extension, *, ddl_hooks):
+        db.require_safe_ddl_hooks(cursor, ddl_hooks)
+        publishes.append((publication, prepared, extension))
+        assert cursor.connection is connection
+        statuses[0] = state(local, "complete")
+
+    monkeypatch.setattr(loader, "_prepare", lambda *_: ["prepared fixture"])
+    monkeypatch.setattr(loader, "verify_expected_embeddings", lambda *_: None)
+    monkeypatch.setattr(loader, "inspect_destination", inspect)
+    monkeypatch.setattr(loader, "publish_absent", publish)
+
+    def apply(expected):
+        plan = plan_for(local, target, expected)
+        return loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan))
+
+    return apply, statuses, publishes, connects
+
+
+def test_apply_commits_once_then_requires_new_plan_for_noop(local, environment, mock_apply, monkeypatch):
+    _, connection, _ = environment
+    apply, statuses, publishes, connects = mock_apply
+    assert apply(state(local))["status"] == "published"
+    assert connection.calls[-3:] == [("commit",), ("cursor close",), ("close",)]
+    with pytest.raises(db.PublicationError, match="changed after review"):
+        apply(state(local))
+    reuse_checks = []
+    monkeypatch.setattr(
+        loader, "verify_expected_embeddings",
+        lambda cursor, publication, prepared, extension: reuse_checks.append(
+            (cursor.connection, publication, prepared, extension)
+        ),
+    )
+    result = apply(statuses[0])
+    assert result["status"] == "already_published" and result["independent_embeddings_verified"]
+    assert reuse_checks == [(connection, local.publication, ["prepared fixture"], "extensions")]
+    assert connects == [connection] * 3
+    assert len(publishes) == 1 and connection.calls.count(("commit",)) == 1
+
+
+def test_concurrent_publication_lock_refuses_writes(local, environment, mock_apply):
+    _, connection, _ = environment
+    apply, _, publishes, _ = mock_apply
+    connection.locked = False
+    with pytest.raises(db.PublicationError, match="holds the benchmark lock"):
+        apply(state(local))
+    assert not publishes and ("commit",) not in connection.calls
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+def test_insertion_error_preserved_through_rollback_and_close_errors(
+    local, environment, mock_apply, monkeypatch
+):
+    _, connection, _ = environment
+    apply, _, _, _ = mock_apply
+    connection.rollback_error = connection.close_error = True
+
+    def fail(*args, **kwargs):
+        raise OSError("private insertion text")
+
+    monkeypatch.setattr(loader, "publish_absent", fail)
+    with pytest.raises(db.PublicationError) as error:
+        apply(state(local))
+    assert str(error.value) == "Provisioning failed during destination inspection or publication: OSError"
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+    assert ("commit",) not in connection.calls
+
+
+def test_ambiguous_commit_demands_read_only_inspection(local, environment, mock_apply):
+    _, connection, _ = environment
+    apply, _, _, _ = mock_apply
+    connection.commit_error = True
+    with pytest.raises(db.PublicationError, match="outcome is unknown; run read-only inspection"):
+        apply(state(local))
+    assert ("commit",) in connection.calls
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+def test_validation_error_rolls_back_before_commit(local, environment, mock_apply, monkeypatch):
+    _, connection, _ = environment
+    apply, _, _, _ = mock_apply
+
+    def fail(*args, **kwargs):
+        raise db.PublicationError("Published corpus, backup, or permissions failed verification")
+
+    monkeypatch.setattr(loader, "publish_absent", fail)
+    with pytest.raises(db.PublicationError, match="backup, or permissions"):
+        apply(state(local))
+    assert ("commit",) not in connection.calls
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+@pytest.mark.parametrize("bad", [[1.0], [0.0] * 384, [float("nan")] * 384, [float("inf")] * 384])
+def test_invalid_embeddings_never_become_insert_rows(local, bad):
+    client = type("Client", (), {"embed": lambda self, texts: [bad]})()
+    with pytest.raises(db.PublicationError, match="Invalid prepared embedding"):
+        db.prepare_rows(local.chunks, client, local.publication.membership)
+
+
+def test_duplicate_chunk_ids_rejected_before_insert(local):
+    chunk = local.chunks[0]
+    client = type("Client", (), {"embed": lambda self, texts: [[1.0] + [0.0] * 383] * len(texts)})()
+    membership = db.Membership([], local.publication.membership.chunks * 2)
+    with pytest.raises(db.PublicationError, match="frozen membership"):
+        db.prepare_rows([chunk, copy.deepcopy(chunk)], client, membership)
+
+
+def test_schema_prefix_must_match_full_publication_identity(local):
+    with pytest.raises(db.PublicationError, match="schema and publication identity"):
+        db.Publication(
+            "bench_" + "0" * 16, local.publication.publication_sha256,
+            local.publication.corpus_sha256, local.publication.recipe_sha256,
+            1, local.publication.membership,
+        )
+
+
+def _mock_catalog(cursor, namespace_oid, owner):
+    table_ids = dict(zip(db.RELATIONS, range(1, 5)))
+    indexes = [
+        ("chunks_pkey", "chunks", True, "btree", "1"),
+        ("chunks_backup_pkey", "chunks_backup", True, "btree", "1"),
+        ("documents_pkey", "documents", True, "btree", "1"),
+        ("metadata_pkey", "metadata", True, "btree", "1"),
+        ("chunks_source_path_idx", "chunks", False, "btree", "3"),
+        ("chunks_fts_gin", "chunks", False, "gin", "12"),
+        ("chunks_fts_simple_gin", "chunks", False, "gin", "13"),
+    ]
+    return [
+        [name, "r", oid, oid, True, True, True, True] for name, oid in table_ids.items()
+    ] + [
+        [name, "i", 10 + i, 10 + i, True, True, True, True, table_ids[table], primary,
+         method, columns, primary, True]
+        for i, (name, table, primary, method, columns) in enumerate(indexes)
+    ]
+
+
+def constraints_fixture(schema):
+    primary = [
+        [name, "p", "{1}", None, None, None, True, False, False, " ", " ", " ", None, True]
+        for name in db.RELATIONS
+    ]
+    foreign = [
+        [name, "f", "{3}", schema, "documents", "{1}", True, False, False,
+         "a", "a", "s", None, True]
+        for name in ("chunks", "chunks_backup")
+    ]
+    return primary + foreign + [[
+        "metadata", "c", "{1}", None, None, None, True, False, False,
+        " ", " ", " ", "singleton", True,
+    ]]
+
+
+@pytest.mark.parametrize("problem", [
+    "prefix collision", "missing chunk", "backup differs", "acl grant",
+    "missing fk", "wrong fk target", "unvalidated fk", "missing singleton",
+    "wrong singleton", "extra uniqueness", "inherited owner", "broad write access",
+    "ordinary evaluator access", "no error",
+])
+def test_destination_verifies_actual_membership_backup_metadata_and_acl(local, monkeypatch, problem):
+    publication = local.publication
+    active = [publication.membership.chunks[0] + [384, "b" * 64]]
+    metadata = publication.metadata(active)
+    backup = copy.deepcopy(active)
+    constraints = constraints_fixture(publication.schema)
+    if problem == "prefix collision":
+        metadata[1] = metadata[1][:16] + "1" * 48
+    elif problem == "missing chunk":
+        active.clear()
+    elif problem == "backup differs":
+        backup[0][-1] = "c" * 64
+    elif problem == "missing fk":
+        constraints.pop(4)
+    elif problem == "wrong fk target":
+        constraints[5][3] = "public"
+    elif problem == "unvalidated fk":
+        constraints[5][6] = False
+    elif problem == "missing singleton":
+        constraints.pop()
+    elif problem == "wrong singleton":
+        constraints[-1][-2] = "NOT singleton"
+    elif problem == "extra uniqueness":
+        extra = constraints[0].copy()
+        extra[1] = "u"
+        constraints.append(extra)
+
+    def query(cursor, sql, params=()):
+        if "pg_namespace n WHERE n.nspname" in sql:
+            return [[1, 2, True, problem != "acl grant"]]
+        if "metadata" in sql:
+            return [metadata]
+        if "documents" in sql:
+            return publication.membership.documents
+        pytest.fail("Unexpected query")
+
+    monkeypatch.setattr(db, "_catalog_rows", query)
+    monkeypatch.setattr(db, "vector_extension", lambda _: ["extensions", "0.8.0"])
+    monkeypatch.setattr(db, "_relation_catalog", _mock_catalog)
+    monkeypatch.setattr(db, "_relation_layout", lambda *_: db._expected_layout("extensions"))
+    monkeypatch.setattr(db, "_constraints", lambda *_: constraints)
+    monkeypatch.setattr(db, "_unexpected_effective_roles", lambda *_: (
+        [[16500]] if problem in {"inherited owner", "broad write access", "ordinary evaluator access"}
+        else []
+    ))
+    monkeypatch.setattr(db, "_read_chunks", lambda _, s, name, *a: active if name == "chunks" else backup)
+    result = db.inspect_destination(None, publication)
+    assert result["kind"] == ("complete" if problem == "no error" else "conflict")
+
+
+def test_effective_permission_query_checks_role_assumption_and_inherited_acl(environment):
+    _, connection, _ = environment
+    cursor = connection.cursor()
+    cursor.value = [[16500]]
+    assert db._unexpected_effective_roles(cursor, 123, 456) == [[16500]]
+    _, sql, parameters = connection.calls[-1]
+    assert parameters == (456, 456, 456, 123, 123)
+    for check in (
+        "'USAGE'", "'SET'", "'pg_read_all_data'", "'pg_write_all_data'",
+        "has_schema_privilege", "has_table_privilege", "has_any_column_privilege",
+        "NOT r.rolsuper", "NOT r.rolcanlogin",
+    ):
+        assert check in sql
+
+
+def test_constraint_query_checks_enforcement_and_foreign_key_triggers(local, environment):
+    _, connection, _ = environment
+    cursor = connection.cursor()
+    cursor.value = constraints_fixture(local.publication.schema)
+    assert db._valid_constraints(db._constraints(cursor, 123), local.publication.schema)
+    _, sql, parameters = connection.calls[-1]
+    assert parameters == (123,)
+    for check in ("con.convalidated", "'conenforced'", "t.tgconstraint = con.oid", "t.tgenabled"):
+        assert check in sql
+
+
+@pytest.mark.parametrize("substitute", [False, True])
+def test_reuse_compares_both_vector_relations_to_independent_expectations(
+    local, environment, mock_apply, monkeypatch, substitute
+):
+    _, connection, _ = environment
+    apply, statuses, publishes, _ = mock_apply
+    statuses[0] = state(local, "complete")
+    client = type("Client", (), {"embed": lambda self, texts: [[1.0] + [0.0] * 383]})()
+    expected = db.prepare_rows(local.chunks, client, local.publication.membership)
+    stored = copy.deepcopy(expected[0][1])
+    if substitute:
+        stored[-1] = db._vector_hash([0.0, 1.0] + [0.0] * 382)
+    stored_metadata = local.publication.metadata([stored])
+    reads = []
+
+    def read(cursor, schema, relation, extension, count):
+        assert cursor.connection is connection
+        assert schema == local.publication.schema
+        reads.append(relation)
+        return [stored.copy()]
+
+    monkeypatch.setattr(db, "_read_chunks", read)
+    # Run the actual database-state verifier against self-consistent synthetic
+    # rows before applying the plan. It cannot establish vector provenance.
+    original_query = db._catalog_rows
+
+    def read_catalog(cursor, sql, params=()):
+        if "pg_namespace n WHERE n.nspname" in sql:
+            return [[1, 2, True, True]]
+        if f"{local.publication.schema}.metadata" in sql:
+            return [stored_metadata]
+        if f"{local.publication.schema}.documents" in sql:
+            return local.publication.membership.documents
+        return original_query(cursor, sql, params)
+
+    monkeypatch.setattr(db, "_catalog_rows", read_catalog)
+    monkeypatch.setattr(db, "vector_extension", lambda _: ["extensions", "0.8.0"])
+    monkeypatch.setattr(db, "_relation_catalog", _mock_catalog)
+    monkeypatch.setattr(db, "_relation_layout", lambda *_: db._expected_layout("extensions"))
+    monkeypatch.setattr(db, "_constraints", lambda *_: constraints_fixture(local.publication.schema))
+    monkeypatch.setattr(db, "_unexpected_effective_roles", lambda *_: [])
+    statuses[0] = db.inspect_destination(connection.cursor(), local.publication)
+    assert statuses[0]["kind"] == "complete"
+    assert reads == ["chunks", "chunks_backup"]
+    reads.clear()
+    monkeypatch.setattr(loader, "_prepare", lambda *_: expected)
+    monkeypatch.setattr(loader, "verify_expected_embeddings", db.verify_expected_embeddings)
+    if substitute:
+        with pytest.raises(db.PublicationError, match="independently prepared vectors"):
+            apply(statuses[0])
+    else:
+        assert apply(statuses[0])["independent_embeddings_verified"] is True
+        assert reads == ["chunks", "chunks_backup"]
+    assert not publishes and ("commit",) not in connection.calls
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+@pytest.mark.parametrize("error_type, message", [
+    ("FileNotFoundError", "Pinned model asset is missing"),
+    ("EmbeddingValidationError", "Pinned tokenizer asset SHA-256 mismatch"),
+])
+def test_reuse_requires_valid_runtime_assets(local, environment, monkeypatch, error_type, message):
+    from backend.embedding_client import EmbeddingValidationError
+
+    target, _, connects = environment
+    plan = plan_for(local, target, state(local, "complete"))
+    error = {"FileNotFoundError": FileNotFoundError, "EmbeddingValidationError": EmbeddingValidationError}
+
+    def invalid_assets(**kwargs):
+        raise error[error_type](message)
+
+    monkeypatch.setattr("backend.embedding_client.EmbeddingClient", invalid_assets)
+    with pytest.raises(db.PublicationError, match=f"Embedding preparation failed: {error_type}"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan))
+    assert not connects
+
+
+def test_reuse_rejects_incompatible_recipe_before_inference_or_connection(local, environment, monkeypatch):
+    target, _, connects = environment
+    plan = plan_for(local, target, state(local, "complete"))
+
+    class Client:
+        embedding_recipe_sha256 = "b" * 64
+        embedding_recipe = local.approval["recipe"]
+
+        def __init__(self, **kwargs):
+            pass
+
+        def embed(self, texts):
+            pytest.fail("Incompatible runtime generated embeddings")
+
+    monkeypatch.setattr("backend.embedding_client.EmbeddingClient", Client)
+    with pytest.raises(db.PublicationError, match="runtime does not match"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan))
+    assert not connects
+
+
+@pytest.mark.parametrize(("event", "enabled", "tags", "expected"), [
+    ("ddl_command_start", "O", None, 1),
+    ("ddl_command_end", "A", ["CREATE SCHEMA"], 1),
+    ("ddl_command_end", "O", ["REVOKE"], 1),
+    ("ddl_command_start", "D", ["CREATE TABLE"], 0),
+    ("ddl_command_end", "R", ["CREATE INDEX"], 0),
+    ("ddl_command_end", "O", ["DROP TABLE"], 0),
+    ("sql_drop", "A", None, 0),
+    ("table_rewrite", "O", None, 0),
+    ("login", "O", None, 0),
+])
+def test_hook_policy_and_first_ddl_gate(local, environment, event, enabled, tags, expected):
+    _, connection, _ = environment
+    connection.hooks = [[19, "familiar_name", event, 2, 44, enabled, tags]]
+    cursor = connection.cursor()
+    approved = db.inspect_ddl_hooks(cursor)
+    assert approved["relevant_enabled"] == expected
+    if expected:
+        with pytest.raises(db.PublicationError, match="Enabled DDL event hooks"):
+            db.publish_absent(cursor, local.publication, [], "extensions", ddl_hooks=approved)
+        assert not any("CREATE SCHEMA" in call[1] for call in connection.calls if call[0] == "sql")
+
+
+@pytest.mark.parametrize("problem", ["changed inventory", "visibility", "replica", "catalog error", "unknown event"])
+def test_apply_refuses_changed_or_unverifiable_hooks_before_ddl(
+    local, environment, mock_apply, problem
+):
+    _, connection, _ = environment
+    apply, _, publishes, _ = mock_apply
+    if problem == "changed inventory":
+        connection.hooks = [[19, "new_hook", "ddl_command_end", 2, 44, "D", None]]
+    elif problem == "visibility":
+        connection.hook_settings[0][-1] = False
+    elif problem == "replica":
+        connection.hook_settings[0][0] = "replica"
+    elif problem == "catalog error":
+        connection.hook_error = True
+    else:
+        connection.hooks = [[19, "unknown_hook", "unrecognized_event", 2, 44, "O", None]]
+    with pytest.raises(db.PublicationError, match="event-trigger|event hook|during destination") as error:
+        apply(state(local))
+    assert "private catalog query details" not in str(error.value)
+    assert not publishes and ("commit",) not in connection.calls
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+def test_publication_sql_writes_only_the_versioned_benchmark_schema(local, environment, monkeypatch):
+    _, connection, _ = environment
+    client = type("Client", (), {"embed": lambda self, texts: [[1.0] + [0.0] * 383]})()
+    publication = local.publication
+    prepared = db.prepare_rows(local.chunks, client, publication.membership)
+    monkeypatch.setattr(db, "_read_chunks", lambda *_: [prepared[0][1]])
+    monkeypatch.setattr(db, "inspect_destination", lambda *_: state(local, "complete"))
+    db.publish_absent(connection.cursor(), publication, prepared, "extensions", ddl_hooks=SAFE_HOOKS)
+    for kind, sql, params in connection.calls:
+        if "current_setting('session_replication_role')" in sql or "FROM pg_catalog.pg_event_trigger" in sql:
+            assert sql.lstrip().startswith("SELECT")
+            continue
+        assert publication.schema in sql
+        assert not re.search(r"\b(?:UPDATE|DELETE|TRUNCATE|DROP|public\.)\b", sql, re.I)
+        assert local.chunks[0]["text"] not in sql
+    assert any(
+        kind == "batch" and local.chunks[0]["text"] in params[0]
+        for kind, _, params in connection.calls
+    )
+    assert any("chunks_backup" in sql and "SELECT" in sql for _, sql, _ in connection.calls)

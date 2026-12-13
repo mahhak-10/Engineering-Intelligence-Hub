@@ -34,6 +34,174 @@ Automated tests cover checkpoint validation, report validation/selection, schema
 
 ## Staging target guard and read-only preflight
 
+Run `python -B -m evaluation.provision_staging_corpus` from a checkout that
+contains the utility for an **offline preview**. It checks the manifest, chunk
+artifact, and questions against their Git blobs at HEAD, validates canonical
+source paths and tracked filename casing, and reproduces the 641 chunk IDs and
+content hashes across 44 sources. It requires all 28 sources referenced by the
+45 frozen questions.
+
+The preview reports the Git blob IDs and SHA-256 hashes of UTF-8 artifact bytes
+with CRLF converted to LF. Other bytes and record order are preserved. The
+corpus digest hashes a versioned, key-sorted JSON representation of those
+identities. The embedding recipe contract fingerprints pinned model and
+tokenizer bytes, provenance, processing and input conventions, dimensions,
+provider, and dependency versions. When the reviewed approval file matches,
+the preview reports the full publication identity and its validated
+`bench_<16 lowercase hex>` name.
+
+The preview opens no database or model and does not load credentials or write
+files. It indicates that database access was not requested.
+
+### Pinned embedding recipe candidate
+
+The benchmark embedding path takes explicit ONNX and tokenizer paths, their
+SHA-256 digests, and provenance descriptions. It loads only the verified bytes
+with the CPU execution provider, disables provider fallback, and bypasses the
+application embedding cache. The regular application path keeps its existing
+assets and cache. The pinned path encodes exact document and query text without
+prefixes, adds special tokens, truncates on the right to 512 tokens, and
+L2-normalizes the 384-dimensional CLS vector. It accepts an empty batch and
+rejects blank strings, invalid output shapes, and nonfinite or near-zero norms.
+
+The Windows x64 candidate digest is
+`1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34`.
+It was computed with Python 3.10.11, ONNX Runtime 1.23.2, tokenizers 0.23.3,
+and NumPy 2.2.6 from these verified local files:
+
+| Asset | Size in bytes | SHA-256 |
+| --- | ---: | --- |
+| `models/bge-small-en-v1.5/onnx/model.onnx` | 133093490 | `828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35` |
+| `tokenizer.json` from BAAI/bge-small-en-v1.5 snapshot `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a` | 711396 | `d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66` |
+
+The provenance strings included in the digest are:
+
+- Model: `Local BAAI/bge-small-en-v1.5 ONNX candidate; user-supplied SHA-256 verified; upstream export revision unverified`
+- Tokenizer: `Local BAAI/bge-small-en-v1.5 Hugging Face snapshot 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a; user-supplied SHA-256 verified`
+
+The synthetic CPU check used four inputs. The model accepted three rank-two
+integer tensors and returned `last_hidden_state` with shape `[batch, tokens, 384]`.
+The long input truncated to 512 tokens. All raw CLS norms were nonzero, the
+largest unit-norm error was about `5.38e-8`, and identical text had maximum
+elementwise delta `0.0` at an absolute tolerance of `1e-6`.
+The upstream ONNX export revision and historical embedding equivalence remain
+unverified. The Windows recipe is approved for this newly fingerprinted
+baseline in `evaluation/approved_benchmark_recipe.json`. The two approved
+digests are pinned by the loader. Any change to the recipe or corpus requires
+a new review. This approval authorizes neither staging access nor publication.
+
+### Guarded corpus provisioning
+
+The following modes describe the interface. Do not run inspection or apply
+against a real database until separately authorized and the disposable
+database integration gates below have passed.
+
+```text
+python -B -m evaluation.provision_staging_corpus
+python -B -m evaluation.provision_staging_corpus --inspect-staging --plan-out <new-plan.json>
+python -B -m evaluation.provision_staging_corpus --apply --plan <plan.json> --approve-plan-sha256 <digest>
+```
+
+Inspection and apply require a clean committed checkout and the explicitly
+configured authorized staging session pooler. Dotenv is disabled. Both modes
+verify the database, roles, TLS and marker on the connection they use.
+Inspection verifies a repeatable-read, read-only transaction and writes a
+new local plan file. Keep the plan outside the tracked checkout or under an
+ignored output directory.
+
+The plan binds the Git checkpoint, corpus and recipe digests, model and
+tokenizer digests, publication digest, schema, target, membership, and the
+observed destination and DDL-hook fingerprints. Its approval digest is SHA-256 of sorted,
+compact, ASCII-escaped JSON without a trailing newline. File formatting and
+timestamps do not enter the digest. Plans contain path and record identities,
+counts, and conflicts. They omit document bodies, vectors, credentials and
+marker values. Inspection checks stored membership, parity, and metadata.
+Its plan explicitly records that independent embedding verification has not
+occurred. A conflict plan is for review only.
+
+Apply revalidates the plan and checkout and checks the local assets and recipe
+before independently preparing embeddings for a new or existing destination.
+No shared application cache is used. Preparation occurs before opening the
+write connection or acquiring database locks. Apply
+verifies a writable transaction and connection-bound staging identity, then
+takes a transaction-scoped advisory lock for the publication digest prefix.
+An existing candidate's tables are locked in SHARE mode before the final
+state check. A changed fingerprint, held lock, partial schema, or conflicting
+full publication digest stops the operation.
+
+The hook gate inventories `pg_event_trigger` and binds its canonical fingerprint
+to the plan. The session must use `session_replication_role=origin`, have
+catalog SELECT access, and have event triggers enabled when the server exposes
+that setting. Origin and always hooks on DDL start or end block apply when
+unfiltered or tagged for this loader's schema, table, index or privilege DDL.
+Disabled, replica-only and unrelated hooks still enter the fingerprint.
+The loader does not issue drop, rewrite or login commands. Login hooks can
+run when the session opens and must be covered by the database administrator's
+operational review.
+
+No hook is trusted by name. Any future exception requires separate approval
+of its function definition, owner, security context, dependencies and side
+effects. The loader does not alter hooks. A privileged session could still
+change the catalog after the final check. Administrators must keep trigger,
+function, role, and privilege changes quiescent during publication. The
+cooperative advisory lock does not enforce that freeze.
+
+The only write destination is the selected benchmark schema. The loader creates
+44 canonical document keys, 641 active chunks, an exact 641-row backup, and a
+single metadata row binding the full digests, counts, and content fingerprints.
+Both chunk relations have 384-dimensional vectors and generated English and
+simple text-search columns. The active relation has source and FTS indexes.
+The loader compares persisted chunk identities, metadata, text hashes and
+binary vector hashes against the prepared rows, verifies backup parity,
+constraints and permissions, and commits only after validation. Public application tables
+are outside the loader's SQL. There are no overwrite or cleanup modes.
+
+A fresh plan for a complete destination results in a no-op only after both
+locked relations match independently derived expectations, keyed by the
+canonical chunk ID and content hash. Comparison is byte-exact pgvector binary
+payload equality via SHA-256. The payload is a big-endian 16-bit dimension of
+384, a zero reserved field, and 384 big-endian IEEE 754 binary32 values.
+Finite unit-norm validation is separate. There is no per-component tolerance
+or equivalence between distinct float32 bit patterns. If an approved runtime
+on different hardware yields different float32 values, reuse fails closed.
+Database metadata alone does not attest model provenance. An
+old insertion plan becomes stale after publication. After any uncertain commit,
+inspect first and obtain fresh approval for a new plan if needed. An insertion
+or validation failure rolls back. Connection closure is attempted even when
+rollback fails.
+
+Publication checks primary keys, the document foreign keys and their exact
+targets for both chunk relations, and the metadata singleton check. It
+requires validated, enforced constraints and enabled foreign-key triggers.
+Unexpected constraints or inheritance block publication and reuse.
+
+Publication revokes PUBLIC access and rejects non-owner schema, relation,
+or column grants, including unexpected default grants. Separate catalog
+queries reject effective access or role assumption for non-owner,
+non-superuser principals, including inherited privileges and access through
+the predefined broad read/write roles. The predefined capability roles
+themselves, the owner, and superusers retain PostgreSQL privileges. This
+policy intentionally permits no ordinary evaluator access yet. A dedicated
+evaluator and an explicit read-only permission policy require separate
+administrative review. The loader creates no roles and grants no privileges.
+
+Proposed disposable fixture for separate approval: PostgreSQL 16 with
+`pgvector/pgvector:0.8.1-pg16-bookworm`, pinned to its registry digest at
+approval time, with the extension installed in `extensions`. Use a private
+Docker network without egress or published ports, synthetic credentials,
+and a test-only connection adapter. Keep the staging target guard unchanged.
+Test pg8000 access modes, schema and table locks with competing sessions,
+constraint drift, owner/default ACLs, role inheritance and assumption, and
+the predefined broad-access roles. Verify float32 binary round trips,
+substitution of both vector relations plus recomputed metadata, and exact
+active/backup parity. Add a relevant DDL event trigger that attempts to write
+a seeded public sentinel. Verify rejection before DDL and an unchanged
+sentinel and upload rows. Exercise partial-insert rollback and lost-commit
+recovery with fresh independent verification. Test the operational
+privileged-change freeze separately from cooperative lock contention.
+Mocked tests do not establish actual PostgreSQL privilege, locking, or
+transaction behavior. Do not pull or start the fixture without approval.
+
 Live evaluation entrypoints accept `--staging`. Before creating a database
 connection or provider client, this mode disables dotenv loading and requires
 `EIH_STAGING_DATABASE_URL` to identify the authorized project
@@ -64,6 +232,11 @@ It always rolls back and never writes evaluation rows or modifies the database.
 Unexpected failures report a fixed operation label and an exception class,
 without raw driver error text or connection details. Cleanup failures fail the
 preflight and preserve any earlier failure.
+The preflight verifies read-only mode before calling the shared identity
+guard. The guard checks the endpoint recorded during TLS connection setup
+and queries database, role, and applicable marker evidence on that same
+connection. It closes its cursor. The caller owns the transaction and
+connection. The stricter policy requires a marker-verified session pooler.
 The client TLS version is captured from the TLS socket created by pg8000, whose
 verified SSL context requires the repository CA, hostname verification, and
 TLS 1.2 or newer. `pg_stat_ssl` is retained only as server-side diagnostic

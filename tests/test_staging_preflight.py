@@ -14,6 +14,7 @@ from evaluation.staging import (
     validate_answer_provider_config,
     validate_staging_identity_marker,
     verify_database_identity,
+    verify_staging_connection_identity,
     verify_staging_project_identity,
 )
 
@@ -289,10 +290,14 @@ class FakeCursor:
         self.executed = []
         self.executed_parameters = []
         self.current = None
+        self.marker_query = False
+        self.closed = False
 
     def execute(self, query, parameters=None):
+        assert not self.closed
         self.executed.append(query)
         self.executed_parameters.append(parameters)
+        self.marker_query = False
         if query == "SET TRANSACTION READ ONLY":
             self.current = None
         elif query == "SHOW transaction_read_only":
@@ -302,6 +307,7 @@ class FakeCursor:
         elif "pg_stat_ssl" in query:
             self.current = self.tls
         elif "eih_staging_identity.project_identity" in query:
+            self.marker_query = True
             identity_query = (
                 "SELECT project_name, project_ref, marker "
                 "FROM eih_staging_identity.project_identity "
@@ -317,10 +323,12 @@ class FakeCursor:
         return self.current
 
     def fetchall(self):
+        if self.marker_query:
+            return () if self.current is None else (self.current,)
         return self.current
 
     def close(self):
-        pass
+        self.closed = True
 
 
 class FakeConnection:
@@ -330,12 +338,17 @@ class FakeConnection:
         identity=None,
         tls=(True, "TLSv1.3", "TLS_AES_256_GCM_SHA384"),
         client_tls_version="TLSv1.3",
+        url=DIRECT_URL,
     ):
         cursor_options = {}
         if identity is not None:
             cursor_options["identity"] = identity
         cursor_options["tls"] = tls
         self.cursor_instance = FakeCursor(rows, **cursor_options)
+        self.cursors = []
+        self.staging_endpoint = resolve_staging_database(
+            {"EIH_STAGING_DATABASE_URL": url}
+        ).endpoint
         self.client_tls_version = client_tls_version
         self.autocommit = False
         self.committed = False
@@ -343,7 +356,14 @@ class FakeConnection:
         self.closed = False
 
     def cursor(self):
-        return self.cursor_instance
+        initial = self.cursor_instance
+        cursor = initial
+        if self.cursors:
+            cursor = FakeCursor(initial.rows, identity=initial.identity, tls=initial.tls)
+            cursor.executed = initial.executed
+            cursor.executed_parameters = initial.executed_parameters
+        self.cursors.append(cursor)
+        return cursor
 
     def commit(self):
         self.committed = True
@@ -488,7 +508,9 @@ def test_pg8000_sets_read_only_in_implicitly_opened_transaction(
     assert driver_connection.autocommit is False
     from backend.db import StagingDatabaseConnection
 
-    connection = StagingDatabaseConnection(driver_connection, "TLSv1.3")
+    connection = StagingDatabaseConnection(
+        driver_connection, "TLSv1.3", preflight_target.endpoint
+    )
     with pytest.raises(StagingPreflightError, match="transaction is not read-only"):
         run_read_only_preflight(
             preflight_target, [], connection_factory=lambda: connection
@@ -582,6 +604,7 @@ def test_preflight_uses_client_tls_when_server_tls_metadata_is_missing(
         identity=("postgres", expected_user, expected_user),
         tls=None,
         client_tls_version="TLSv1.3",
+        url=url,
     )
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("EIH_STAGING_DATABASE_URL", url)
@@ -611,6 +634,143 @@ def test_preflight_uses_client_tls_when_server_tls_metadata_is_missing(
         )
         assert IDENTITY_MARKER not in connection.cursor_instance.executed[marker_query]
     assert connection.rolled_back is True
+    assert connection.closed is True
+    assert all(cursor.closed for cursor in connection.cursors)
+
+
+def test_strict_identity_checks_pooler_on_supplied_pg8000_connection(monkeypatch):
+    from pg8000 import dbapi
+    from backend.db import StagingDatabaseConnection
+
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    monkeypatch.setenv("EIH_STAGING_IDENTITY_MARKER", IDENTITY_MARKER)
+    calls = []
+
+    def forbid_connection(*args, **kwargs):
+        pytest.fail("Identity verification must not create a second connection")
+
+    monkeypatch.setattr("backend.db.get_connection", forbid_connection)
+    monkeypatch.setattr(dbapi, "connect", forbid_connection)
+
+    class StubTransport(dbapi.Connection):
+        def execute_simple(self, statement):
+            calls.append(statement)
+            rows = {
+                "SELECT current_database(), session_user, current_user":
+                    [["postgres", "postgres", "postgres"]],
+                "SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid()":
+                    [],
+            }
+            return SimpleNamespace(rows=rows[statement], columns=["fixture"])
+
+        def execute_unnamed(self, statement, *, vals, oids, stream):
+            calls.append(statement)
+            assert vals == ("project",)
+            return SimpleNamespace(
+                rows=[["engineering-hub-staging", PROJECT_REF, IDENTITY_MARKER]],
+                columns=["fixture"],
+            )
+
+        def close(self):
+            pytest.fail("Identity verification must leave the supplied connection open")
+
+    def initialize_transport(connection, *args, **kwargs):
+        connection._transaction_status = dbapi.IN_TRANSACTION
+
+    monkeypatch.setattr(dbapi.CoreConnection, "__init__", initialize_transport)
+    transport = StubTransport("synthetic")
+    connection = StagingDatabaseConnection(transport, "TLSv1.3", target.endpoint)
+    identity = verify_staging_connection_identity(
+        connection, target, require_pooler_marker=True
+    )
+    assert identity.database == identity.session_user == identity.current_user == "postgres"
+    assert identity.client_tls_version == "TLSv1.3"
+    assert identity.server_tls_metadata is None
+    assert IDENTITY_MARKER not in repr(identity)
+    assert transport._in_transaction
+    assert calls == [
+        "SELECT current_database(), session_user, current_user",
+        "SELECT project_name, project_ref, marker "
+        "FROM eih_staging_identity.project_identity WHERE identity_key = $1",
+        "SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+    ]
+
+
+def test_strict_identity_rejects_direct_connections(preflight_target):
+    connection = FakeConnection(_preflight_rows())
+    with pytest.raises(StagingPreflightError, match="requires a marked session pooler"):
+        verify_staging_connection_identity(connection, preflight_target, require_pooler_marker=True)
+    assert not connection.cursors
+
+
+def test_strict_identity_rejects_connection_endpoint_mismatch(monkeypatch):
+    monkeypatch.setenv("EIH_STAGING_IDENTITY_MARKER", IDENTITY_MARKER)
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    connection = FakeConnection(_preflight_rows())
+    with pytest.raises(StagingPreflightError, match="Connected endpoint does not match"):
+        verify_staging_connection_identity(connection, target, require_pooler_marker=True)
+    assert not connection.cursors
+
+
+def test_strict_identity_rejects_ambiguous_marker_rows(monkeypatch):
+    monkeypatch.setenv("EIH_STAGING_IDENTITY_MARKER", IDENTITY_MARKER)
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    connection = FakeConnection(_preflight_rows(), url=POOLER_URL)
+    marker_row = ("engineering-hub-staging", PROJECT_REF, IDENTITY_MARKER)
+    monkeypatch.setattr(connection.cursor_instance, "fetchall", lambda: (marker_row, marker_row))
+    with pytest.raises(StagingPreflightError, match="marker is missing or ambiguous"):
+        verify_staging_connection_identity(connection, target, require_pooler_marker=True)
+    assert connection.cursor_instance.closed
+    assert not connection.closed and not connection.rolled_back
+
+
+@pytest.mark.parametrize("marker", [None, "short", "\u00e9" * 43])
+def test_strict_identity_rejects_missing_or_malformed_configured_marker(monkeypatch, marker):
+    monkeypatch.delenv("EIH_STAGING_IDENTITY_MARKER", raising=False)
+    if marker is not None:
+        monkeypatch.setenv("EIH_STAGING_IDENTITY_MARKER", marker)
+    target = resolve_staging_database({"EIH_STAGING_DATABASE_URL": POOLER_URL})
+    connection = FakeConnection(_preflight_rows(), url=POOLER_URL)
+    with pytest.raises(StagingConfigurationError, match="must be a 32-byte URL-safe"):
+        verify_staging_connection_identity(connection, target, require_pooler_marker=True)
+    assert not connection.cursors
+
+
+@pytest.mark.parametrize(("roles", "message"), [
+    (("wrong_db", "postgres", "postgres"), "Authenticated database name"),
+    (("postgres", "postgres", "wrong_role"), "Authenticated database role"),
+    (("postgres",), "identity evidence is malformed"),
+])
+def test_identity_checks_roles_on_connection_and_closes_only_its_cursor(
+    preflight_target, roles, message
+):
+    connection = FakeConnection(_preflight_rows(), identity=roles)
+    with pytest.raises(StagingPreflightError, match=message):
+        verify_staging_connection_identity(connection, preflight_target)
+    assert connection.cursor_instance.closed
+    assert not connection.rolled_back and not connection.committed and not connection.closed
+
+
+@pytest.mark.parametrize("identity_fails", [True, False])
+def test_identity_sanitizes_driver_and_cleanup_errors(
+    monkeypatch, preflight_target, identity_fails
+):
+    connection = FakeConnection(_preflight_rows())
+
+    def fail():
+        raise OSError(f"{DIRECT_URL} {IDENTITY_MARKER} private SQL parameter")
+
+    if identity_fails:
+        monkeypatch.setattr(connection.cursor_instance, "fetchone", fail)
+    monkeypatch.setattr(connection.cursor_instance, "close", fail)
+    with pytest.raises(StagingPreflightError) as failure:
+        verify_staging_connection_identity(connection, preflight_target)
+    assert str(failure.value) == (
+        "Staging identity verification failed: OSError" if identity_fails
+        else "Staging identity cursor closure failed: OSError"
+    )
+    assert failure.value.__suppress_context__
+    assert not connection.rolled_back and not connection.committed and not connection.closed
 
 
 @pytest.mark.parametrize(
@@ -620,6 +780,9 @@ def test_preflight_uses_client_tls_when_server_tls_metadata_is_missing(
         ("production", PROJECT_REF, IDENTITY_MARKER),
         ("engineering-hub-staging", "production-project-ref", IDENTITY_MARKER),
         ("engineering-hub-staging", PROJECT_REF, "B" * 43),
+        ("engineering-hub-staging", PROJECT_REF, None),
+        ("engineering-hub-staging", PROJECT_REF, "\u00e9" * 43),
+        ("engineering-hub-staging",),
     ],
 )
 def test_pooler_preflight_fails_closed_without_matching_project_marker(
@@ -635,6 +798,7 @@ def test_pooler_preflight_fails_closed_without_matching_project_marker(
     connection = FakeConnection(
         rows,
         identity=("postgres", "postgres", "postgres"),
+        url=POOLER_URL,
     )
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("EIH_STAGING_DATABASE_URL", POOLER_URL)
@@ -649,6 +813,7 @@ def test_pooler_preflight_fails_closed_without_matching_project_marker(
         )
 
     assert connection.rolled_back is True
+    assert connection.closed is True
     assert not any(
         "to_regclass" in query
         for query in connection.cursor_instance.executed

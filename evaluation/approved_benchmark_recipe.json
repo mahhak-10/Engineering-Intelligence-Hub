@@ -1,0 +1,25 @@
+{
+  "corpus_sha256": "34da94994531a5a00b6232ccc74cd8d0e22cdfd11f7e1f67d35619fc820720b1",
+  "recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+  "recipe": {
+    "dependency_versions": {
+      "numpy": "2.2.6",
+      "onnxruntime": "1.23.2",
+      "platform": "win32/amd64",
+      "python": "3.10.11",
+      "tokenizers": "0.23.3"
+    },
+    "dimensions": 384,
+    "document_input": "Exact nonblank chunk text without an added prefix",
+    "model_provenance": "Local BAAI/bge-small-en-v1.5 ONNX candidate; user-supplied SHA-256 verified; upstream export revision unverified",
+    "model_sha256": "828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35",
+    "normalization": "L2 normalization; require finite raw norm >= 1e-12",
+    "pooling": "CLS token from last_hidden_state",
+    "query_input": "Exact nonblank question text without an added prefix",
+    "runtime_provider": "CPUExecutionProvider",
+    "tokenization": "Pinned tokenizer JSON with special tokens enabled",
+    "tokenizer_provenance": "Local BAAI/bge-small-en-v1.5 Hugging Face snapshot 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a; user-supplied SHA-256 verified",
+    "tokenizer_sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    "truncation": "Right truncation to 512 tokens including special tokens"
+  }
+}

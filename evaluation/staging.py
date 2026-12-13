@@ -63,6 +63,20 @@ class StagingDatabaseTarget:
     database: str
     endpoint_kind: str
 
+    @property
+    def endpoint(self) -> tuple[str, int, str, str, str]:
+        """The validated routing fields, without the credential-bearing URL."""
+        return self.host, self.port, self.username, self.database, self.endpoint_kind
+
+
+@dataclass(frozen=True)
+class StagingConnectionIdentity:
+    database: str
+    session_user: str
+    current_user: str
+    client_tls_version: str
+    server_tls_metadata: Optional[dict]
+
 
 @dataclass(frozen=True)
 class ProviderReadiness:
@@ -356,7 +370,7 @@ def validate_staging_identity_marker(
 ) -> str:
     env = os.environ if environ is None else environ
     marker = env.get(STAGING_IDENTITY_MARKER_ENV, "")
-    if not _IDENTITY_MARKER.fullmatch(marker):
+    if not isinstance(marker, str) or not _IDENTITY_MARKER.fullmatch(marker):
         raise StagingConfigurationError(
             f"{STAGING_IDENTITY_MARKER_ENV} must be a 32-byte URL-safe identity marker"
         )
@@ -382,6 +396,103 @@ def verify_staging_project_identity(
         )
 
 
+def _verified_client_tls_version(connection) -> str:
+    version = getattr(connection, "client_tls_version", None)
+    if version not in ("TLSv1.2", "TLSv1.3"):
+        raise StagingPreflightError(
+            "Verified client TLS version is unavailable or below TLS 1.2"
+        )
+    return version
+
+
+def verify_staging_connection_identity(
+    connection, target: StagingDatabaseTarget, *, require_pooler_marker: bool = False
+) -> StagingConnectionIdentity:
+    """Verify identity on the caller's connection and within its transaction.
+
+    The caller establishes the required transaction mode and owns rollback and
+    connection closure. This function opens and closes only its own cursor.
+    """
+    if validate_staging_database_url(target.url) != target:
+        raise StagingConfigurationError("Staging identity target is inconsistent")
+    is_pooler = target.endpoint_kind == "session_pooler"
+    if require_pooler_marker and not is_pooler:
+        raise StagingPreflightError("Staging identity policy requires a marked session pooler")
+    expected_marker = validate_staging_identity_marker() if is_pooler else None
+    cursor = None
+    identity = None
+    try:
+        if getattr(connection, "staging_endpoint", None) != target.endpoint:
+            raise StagingPreflightError(
+                "Connected endpoint does not match the validated staging target"
+            )
+        client_tls_version = _verified_client_tls_version(connection)
+        cursor = connection.cursor()
+        cursor.execute("SELECT current_database(), session_user, current_user")
+        roles = cursor.fetchone()
+        if not isinstance(roles, (tuple, list)) or len(roles) != 3:
+            raise StagingPreflightError("Authenticated database identity evidence is malformed")
+        database, session_user, current_user = roles
+        verify_database_identity(
+            target,
+            database=database,
+            session_user=session_user,
+            current_user=current_user,
+            client_tls_version=client_tls_version,
+        )
+        if expected_marker is not None:
+            cursor.execute(
+                "SELECT project_name, project_ref, marker "
+                "FROM eih_staging_identity.project_identity "
+                "WHERE identity_key = %s",
+                ("project",),
+            )
+            marker_rows = cursor.fetchall()
+            if not isinstance(marker_rows, (tuple, list)) or len(marker_rows) != 1:
+                raise StagingPreflightError("Staging project identity marker is missing or ambiguous")
+            marker_row = marker_rows[0]
+            if not isinstance(marker_row, (tuple, list)) or len(marker_row) != 3:
+                raise StagingPreflightError("Staging project identity marker evidence is malformed")
+            project_name, project_ref, marker = marker_row
+            verify_staging_project_identity(
+                project_name=project_name,
+                project_ref=project_ref,
+                marker=marker,
+                expected_marker=expected_marker,
+            )
+
+        cursor.execute(
+            "SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+        )
+        server_tls_row = cursor.fetchone()
+        if server_tls_row is not None and (
+            not isinstance(server_tls_row, (tuple, list)) or len(server_tls_row) != 3
+        ):
+            raise StagingPreflightError("Staging server TLS diagnostic row is malformed")
+        identity = StagingConnectionIdentity(
+            database, session_user, current_user, client_tls_version,
+            dict(zip(("ssl", "version", "cipher"), server_tls_row))
+            if server_tls_row is not None else None,
+        )
+    except StagingPreflightError:
+        raise
+    except Exception as exc:
+        raise StagingPreflightError(
+            f"Staging identity verification failed: {type(exc).__name__}"
+        ) from None
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception as exc:
+                if identity is not None:
+                    raise StagingPreflightError(
+                        "Staging identity cursor closure failed: "
+                        f"{type(exc).__name__}"
+                    ) from None
+    return identity
+
+
 def _normalize_source(path: str) -> str:
     return path.replace("\\", "/").strip().lower()
 
@@ -403,11 +514,8 @@ def run_read_only_preflight(
         raise StagingConfigurationError(
             "Preflight target differs from the validated staging configuration"
         )
-    expected_identity_marker = (
+    if target.endpoint_kind == "session_pooler":
         validate_staging_identity_marker()
-        if target.endpoint_kind == "session_pooler"
-        else None
-    )
     if connection_factory is None:
         from backend.db import get_connection
 
@@ -419,11 +527,7 @@ def run_read_only_preflight(
     operation = "database connection"
     try:
         connection = connection_factory()
-        client_tls_version = getattr(connection, "client_tls_version", None)
-        if client_tls_version not in ("TLSv1.2", "TLSv1.3"):
-            raise StagingPreflightError(
-                "Verified client TLS version is unavailable or below TLS 1.2"
-            )
+        _verified_client_tls_version(connection)
         operation = "read-only transaction verification"
         cursor = connection.cursor()
         cursor.execute("SET TRANSACTION READ ONLY")
@@ -433,50 +537,7 @@ def run_read_only_preflight(
             raise StagingPreflightError("Database transaction is not read-only")
 
         operation = "staging identity verification"
-        cursor.execute(
-            "SELECT current_database(), session_user, current_user"
-        )
-        database, session_user, current_user = cursor.fetchone()
-        cursor.execute(
-            "SELECT ssl, version, cipher FROM pg_stat_ssl "
-            "WHERE pid = pg_backend_pid()"
-        )
-        server_tls_row = cursor.fetchone()
-        server_tls_metadata = (
-            {
-                "ssl": server_tls_row[0],
-                "version": server_tls_row[1],
-                "cipher": server_tls_row[2],
-            }
-            if server_tls_row
-            else None
-        )
-        verify_database_identity(
-            target,
-            database=database,
-            session_user=session_user,
-            current_user=current_user,
-            client_tls_version=client_tls_version,
-        )
-        if expected_identity_marker is not None:
-            cursor.execute(
-                "SELECT project_name, project_ref, marker "
-                "FROM eih_staging_identity.project_identity "
-                "WHERE identity_key = %s",
-                ("project",),
-            )
-            project_identity = cursor.fetchone()
-            if project_identity is None:
-                raise StagingPreflightError(
-                    "Staging project identity marker is missing or does not match the authorized project"
-                )
-            project_name, project_ref, marker = project_identity
-            verify_staging_project_identity(
-                project_name=project_name,
-                project_ref=project_ref,
-                marker=marker,
-                expected_marker=expected_identity_marker,
-            )
+        identity = verify_staging_connection_identity(connection, target)
 
         operation = "schema-table inspection"
         cursor.execute(
@@ -596,7 +657,7 @@ def run_read_only_preflight(
                 "authenticated database role, and "
                 + (
                     "manually provisioned project identity marker matched."
-                    if expected_identity_marker is not None
+                if target.endpoint_kind == "session_pooler"
                     else "direct endpoint and database identity matched."
                 )
             ),
@@ -614,11 +675,11 @@ def run_read_only_preflight(
                 if target.endpoint_kind == "session_pooler"
                 else None
             ),
-            "client_tls_version": client_tls_version,
-            "server_tls_metadata": server_tls_metadata,
-            "database": database,
-            "session_user": session_user,
-            "current_user": current_user,
+            "client_tls_version": identity.client_tls_version,
+            "server_tls_metadata": identity.server_tls_metadata,
+            "database": identity.database,
+            "session_user": identity.session_user,
+            "current_user": identity.current_user,
             "vector_extension_version": extension[0],
             "embedding_type": embedding_type[0],
             "document_count": document_count,

@@ -37,9 +37,10 @@ class _TLSVersionRecordingContext:
 
 
 class StagingDatabaseConnection:
-    def __init__(self, connection, client_tls_version):
+    def __init__(self, connection, client_tls_version, staging_endpoint):
         self._connection = connection
         self.client_tls_version = client_tls_version
+        self.staging_endpoint = staging_endpoint
 
     def __getattr__(self, name):
         return getattr(self._connection, name)
@@ -52,8 +53,7 @@ def _create_connection():
         raise RuntimeError("DATABASE_URL is not configured")
 
     staging_mode = os.getenv("EIH_STAGING_MODE") == "1"
-    if staging_mode:
-        validate_runtime_database_url(database_url)
+    staging_target = validate_runtime_database_url(database_url) if staging_mode else None
 
     if not CA_CERT.is_file():
         raise FileNotFoundError(
@@ -105,7 +105,7 @@ def _create_connection():
             "Staging client TLS version could not be verified at TLS 1.2 or newer"
         )
 
-    return StagingDatabaseConnection(connection, client_tls_version)
+    return StagingDatabaseConnection(connection, client_tls_version, staging_target.endpoint)
 
 
 class PooledConnection:
