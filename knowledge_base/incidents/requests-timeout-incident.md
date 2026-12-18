@@ -1,136 +1,30 @@
-# Incident Report: Atlas API Requests Timing Out
+# The Paper Kite gateway timeout exercise
 
-Incident ID: INC-2026-001
-Date: 2026-09-14
-Service: Atlas API Gateway
-Severity: SEV-2
-Status: Resolved
+This is fictional, synthetic benchmark material. It does not describe an actual organization or production incident.
 
-## Summary
+## Scenario
+A Requests-based gateway fetches a mock order stream from the fictional Paper Kite service. Its worker uses a persistent Session so HTTP connections can be reused across requests.
 
-On 2026-09-14, the Atlas API Gateway experienced intermittent request
-timeouts when communicating with the internal Orders service.
+## Trigger
+The exercise delayed bytes after the mock service accepted connections. Under load, several workers also stopped consuming streamed responses before the end of the body.
 
-Approximately 18% of requests to the Orders service exceeded the configured
-client timeout during the incident window.
+## Timeout evidence
+The gateway used a timeout tuple of 2 seconds to connect and 9 seconds to read. Connections normally opened quickly. The read timeout fired when the service stopped delivering bytes, even though the connection had already been established. The read timeout is not a total request deadline.
 
-## Symptoms
+## Session reuse
+The shared Session reused connections through its adapter's pool. Streaming responses withheld a connection from reuse while the response body remained unread and unclosed.
 
-Developers observed:
+## Why later requests slowed
+Unreleased responses reduced the number of usable connections across the gateway's requests. At the same time, retries added traffic to the already slow mock order service and increased contention. A retry could not free a response held by an earlier request.
 
-- Increased `ReadTimeout` and `ConnectionError` exceptions
-- Increased API latency
-- Requests to the Orders service taking longer than expected
-- Retry activity increasing on the gateway
+## Streaming correction
+The exercise updated callers to consume streams fully or close the Response promptly using its context manager, including on early exits and exceptions.
 
-The problem was most visible for requests using a shared
-`requests.Session()`.
+## Pool and retry changes
+The gateway aligned worker concurrency with its connection-pool capacity. It capped retries on idempotent requests, added backoff, and stopped retrying cancellations and deliberate early stream exits.
 
-## Timeline
+## Verification
+A new load run confirmed that partially consumed streams were closed and later requests could reuse pool capacity. The gateway tracked connect and read timeouts separately, alongside pool wait and retry counts.
 
-### 10:05 IST
-
-Monitoring detected an increase in failed requests from the Atlas API
-Gateway.
-
-### 10:12 IST
-
-The engineering team identified that the majority of failures involved
-requests to the Orders service.
-
-### 10:20 IST
-
-Investigation showed that several requests were using a shared
-`requests.Session()` with connection reuse.
-
-### 10:31 IST
-
-The team reviewed the request timeout configuration and identified that the
-client used:
-
-    timeout=(5, 30)
-
-The first value represented the connection timeout and the second represented
-the read timeout.
-
-### 10:45 IST
-
-The team compared the failing behavior with the Requests session and
-streaming-response behavior documented in the internal knowledge base.
-
-### 11:05 IST
-
-The Orders service connection pool configuration was adjusted and the
-affected gateway instances were restarted.
-
-### 11:20 IST
-
-Error rates returned to normal.
-
-## Root Cause
-
-The incident was caused by slow responses from the Orders service combined
-with connection reuse through a shared Requests session.
-
-The configured read timeout was reached while the gateway was waiting for
-response data.
-
-The behavior was amplified by retries, which increased the number of
-requests being sent to the already overloaded Orders service.
-
-## Technical Details
-
-The gateway uses:
-
-    requests.Session()
-
-for outbound HTTP communication.
-
-The request configuration was:
-
-    timeout=(5, 30)
-
-The gateway also uses an `HTTPAdapter` with connection pooling.
-
-The incident was particularly visible on endpoints returning large or
-slowly streamed responses.
-
-## Resolution
-
-The team:
-
-1. Adjusted the Orders service connection pool configuration.
-2. Restarted affected gateway instances.
-3. Reduced unnecessary retries.
-4. Added monitoring for read-timeout rates.
-5. Added a dashboard tracking outbound Requests latency.
-
-## Preventive Actions
-
-- Review timeout values for all outbound services.
-- Monitor connection-pool utilization.
-- Avoid excessive retries during downstream degradation.
-- Add alerts for increases in `ReadTimeout`.
-- Document the relationship between Sessions, connection reuse, and
-  timeouts.
-
-## Related Source Concepts
-
-This incident is related to:
-
-- `requests.Session`
-- `HTTPAdapter`
-- request timeouts
-- `ReadTimeout`
-- `ConnectionError`
-- response streaming
-- connection pooling
-- retries
-
-## Related Corpus Documents
-
-- `issues/requests/requests-issue-4894.md`
-- `issues/requests/requests-issue-5430.md`
-- `issues/requests/requests-issue-6254.md`
-- `requests_corpus/code/sessions.py`
-- `requests_corpus/code/adapters.py`
+## Lessons
+Investigate upstream read latency, response lifecycle and retry amplification together. Session reuse alone is useful and does not establish the cause of a timeout.

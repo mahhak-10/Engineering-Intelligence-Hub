@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from backend import embedding_client as embeddings
-from evaluation.benchmark_corpus import embedding_recipe_sha256
+from evaluation import provision_staging_corpus as provision
+from evaluation.benchmark_corpus import CorpusValidationError, embedding_recipe_sha256
 from evaluation.provision_staging_corpus import build_preview
 
 
@@ -212,8 +213,19 @@ def test_default_application_uses_existing_paths_and_shared_cache(tmp_path, runt
     assert sum(call[0] == "run" for call in runtime) == 1
 
 
-def test_default_corpus_preview_never_initializes_model(runtime):
+def test_unapproved_corpus_preview_never_initializes_model(runtime, monkeypatch):
+    def reject_unapproved(_root):
+        raise CorpusValidationError("Frozen artifact is not tracked at HEAD")
+
+    monkeypatch.setattr(provision, "validate_frozen_corpus", reject_unapproved)
+    with pytest.raises(CorpusValidationError, match="Frozen artifact is not tracked at HEAD"):
+        build_preview()
+    assert runtime == []
+
+
+def test_approved_draft_preview_never_initializes_model(runtime):
     preview = build_preview()
     assert preview["embedding_recipe_status"] == "approved"
     assert preview["database_access"] == "not_requested"
+    assert preview["checkout_status"] in {"approved_uncommitted_draft", "committed"}
     assert runtime == []

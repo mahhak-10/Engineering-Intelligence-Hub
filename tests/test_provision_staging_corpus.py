@@ -1,4 +1,5 @@
 import copy
+import json
 import re
 
 import pytest
@@ -8,6 +9,10 @@ from evaluation import provision_staging_corpus as loader
 from evaluation.benchmark_corpus import PROJECT_ROOT, benchmark_identity
 from evaluation.staging import resolve_staging_database
 from tests.test_staging_preflight import DIRECT_URL, IDENTITY_MARKER, POOLER_URL, PROJECT_REF
+
+
+CHECK_CURRENT_PERMISSIONS = loader._check_current_permissions
+CHECKPOINT = loader._checkpoint
 
 
 @pytest.fixture
@@ -73,6 +78,8 @@ class Cursor:
             self.value = self.connection.markers
         elif "pg_stat_ssl" in sql:
             self.value = None
+        elif "WITH capability_flags" in sql:
+            self.value = self.connection.capability_counts
         elif "pg_try_advisory_xact_lock" in sql:
             self.value = [self.connection.locked]
         elif "current_setting('session_replication_role')" in sql:
@@ -111,6 +118,7 @@ class Connection:
         self.close_error = False
         self.hook_settings = [["origin", None, True]]
         self.hooks = []
+        self.capability_counts = [[0, 0, 0]]
         self.hook_error = False
 
     def cursor(self):
@@ -139,6 +147,7 @@ def environment(local, monkeypatch):
     monkeypatch.setattr(loader, "_load_local", lambda _root: local)
     monkeypatch.setattr(loader, "_configured_pooler", lambda: target)
     monkeypatch.setattr(loader, "_checkpoint", lambda _root: local.checkpoint)
+    monkeypatch.setattr(loader, "_check_current_permissions", lambda _target: None)
     connection = Connection(target)
     connects = []
 
@@ -150,7 +159,7 @@ def environment(local, monkeypatch):
     return target, connection, connects
 
 
-def test_preview_validates_exact_approval_without_database(environment, monkeypatch):
+def test_approved_draft_preview_is_offline_and_not_live_ready(local, environment, monkeypatch):
     _, _, connects = environment
 
     def forbidden(*args):
@@ -159,9 +168,35 @@ def test_preview_validates_exact_approval_without_database(environment, monkeypa
     monkeypatch.setattr(loader, "_configured_pooler", forbidden)
     monkeypatch.setattr(loader, "_prepare", forbidden)
     preview = loader.build_preview()
-    assert preview["embedding_recipe_status"] == "approved"
-    assert preview["embedding_recipe_sha256"] == loader.APPROVED_RECIPE
+    assert preview["checkout_status"] in {"approved_uncommitted_draft", "committed"}
+    assert preview["corpus_sha256"] == loader.APPROVED_CORPUS
+    assert preview["publication_identity"]["schema"] == local.publication.schema
     assert not connects
+
+
+def test_approved_draft_cannot_enter_live_loader(environment, monkeypatch):
+    _, _, connects = environment
+    monkeypatch.setattr(loader, "require_clean_tree", lambda _: (_ for _ in ()).throw(
+        RuntimeError("synthetic dirty checkout")
+    ))
+    with pytest.raises(db.PublicationError, match="clean committed checkout"):
+        CHECKPOINT(PROJECT_ROOT)
+    assert not connects
+
+
+def test_offline_draft_preview_rejects_unapproved_identity(monkeypatch):
+    from scripts import review_frozen_corpus
+
+    def dirty_checkout(_root):
+        raise loader.CorpusValidationError("Frozen artifact differs from HEAD")
+
+    candidate = review_frozen_corpus.review_candidate()
+    monkeypatch.setattr(loader, "validate_frozen_corpus", dirty_checkout)
+    monkeypatch.setattr(review_frozen_corpus, "review_candidate", lambda _root: {
+        **candidate, "corpus_sha256": "0" * 64,
+    })
+    with pytest.raises(db.PublicationError, match="reviewed approval"):
+        loader.build_preview()
 
 
 @pytest.mark.parametrize("argv", [
@@ -769,3 +804,54 @@ def test_supabase_watch_drift_fails_closed(environment, column, replacement):
         db.require_safe_ddl_hooks(cursor, review)
     with pytest.raises(db.PublicationError, match="Enabled DDL event hooks"):
         db.require_safe_ddl_hooks(cursor, current)
+
+
+
+@pytest.mark.parametrize("rollback_error,expected", [(False, "acknowledged"), (True, "failed")])
+def test_inspection_reports_broad_roles_before_destination_and_model(
+    environment, monkeypatch, rollback_error, expected,
+):
+    _, connection, _ = environment
+    connection.mode = "on"
+    connection.capability_counts = [[0, 2, 0]]
+    connection.rollback_error = rollback_error
+    monkeypatch.setattr(loader, "inspect_destination", lambda *_: pytest.fail("touched destination"))
+    monkeypatch.setattr(loader, "_prepare", lambda *_: pytest.fail("generated embeddings"))
+    with pytest.raises(db.PublicationVerificationError) as failure:
+        loader.inspect_staging(PROJECT_ROOT)
+    diagnostic = json.loads(str(failure.value))
+    assert diagnostic["stage"] == "role_capabilities"
+    assert diagnostic["codes"] == ["unauthorized_effective_read"]
+    assert diagnostic["role_counts"] == {"unauthorized_effective_read": 2}
+    assert diagnostic["rollback"] == expected
+    assert "private rollback error" not in str(failure.value)
+    assert connection.calls[-2:] == [("rollback",), ("close",)]
+
+
+def test_final_publication_diagnostic_excludes_record_ids(local, environment, monkeypatch):
+    _, connection, _ = environment
+    client = type("Client", (), {"embed": lambda self, texts: [[1.0] + [0.0] * 383]})()
+    prepared = db.prepare_rows(local.chunks, client, local.publication.membership)
+    monkeypatch.setattr(db, "_read_chunks", lambda *_: [prepared[0][1]])
+    monkeypatch.setattr(db, "inspect_destination", lambda *_: {
+        **state(local, "complete"), "kind": "conflict",
+        "conflicts": ["backup_vector_hash_mismatch"],
+    })
+    with pytest.raises(db.PublicationVerificationError) as failure:
+        db.publish_absent(connection.cursor(), local.publication, prepared, "extensions", ddl_hooks=SAFE_HOOKS)
+    assert json.loads(str(failure.value)) == {
+        "stage": "post_insert_verification", "destination": "conflict",
+        "codes": ["backup_vector_hash_mismatch"], "matched_documents": 1, "matched_chunks": 1,
+    }
+
+def test_apply_checks_permissions_again_before_preparing_vectors(local, environment, monkeypatch):
+    target, connection, _ = environment
+    connection.mode = "on"
+    connection.capability_counts = [[0, 2, 0]]
+    monkeypatch.setattr(loader, "_check_current_permissions", CHECK_CURRENT_PERMISSIONS)
+    monkeypatch.setattr(loader, "_prepare", lambda *_: pytest.fail("generated embeddings"))
+    plan = plan_for(local, target, state(local))
+    with pytest.raises(db.PublicationVerificationError, match="unauthorized_effective_read"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan))
+    assert connection.calls[0][1].endswith("REPEATABLE READ, READ ONLY")
+    assert connection.calls[-2:] == [("rollback",), ("close",)]

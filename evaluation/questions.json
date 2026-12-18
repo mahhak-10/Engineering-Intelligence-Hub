@@ -313,12 +313,12 @@
   },
   {
     "id": "q030",
-    "question": "Why did Orders requests start timing out under load in the Requests-based gateway?",
+    "question": "Why did mock order requests start timing out under load in the Requests-based gateway?",
     "type": "issue_incident",
     "expected_sources": [
       "knowledge_base/incidents/requests-timeout-incident.md"
     ],
-    "reference_answer": "Slow responses from the Orders service combined with connection reuse through a shared requests.Session(). The gateway used timeout=(5, 30), so the read timeout was 30 seconds, and retries amplified the problem by sending more requests to the already overloaded Orders service.",
+    "reference_answer": "The mock order service delayed response bytes long enough to hit the 9-second read timeout. Streams left open held pooled connections in the shared Session, and retries amplified pressure on the slow service.",
     "answerable": true
   },
   {
@@ -328,7 +328,7 @@
     "expected_sources": [
       "knowledge_base/incidents/requests-timeout-incident.md"
     ],
-    "reference_answer": "The team adjusted the Orders service connection-pool configuration, restarted the affected gateway instances, reduced unnecessary retries, added monitoring for read-timeout rates, and added a dashboard tracking outbound Requests latency.",
+    "reference_answer": "The gateway consumed or closed streamed responses even on early exits, aligned concurrency with connection-pool capacity, capped retries on idempotent calls, and added backoff. It verified recovery under load and tracked connect and read timeouts, pool wait, and retries separately.",
     "answerable": true
   },
   {
@@ -348,7 +348,7 @@
     "expected_sources": [
       "knowledge_base/incidents/ssl-certificate-incident.md"
     ],
-    "reference_answer": "The partner rotation exposed a missing intermediate CA in the custom CA bundle; adding the intermediate CA, deploying the updated bundle, and restarting services restored connectivity.",
+    "reference_answer": "The rotated gateway certificate was served without its issuing intermediate, so Axios and Requests failed TLS verification before receiving any HTTP response. Serving the correct leaf and intermediate chain and reloading the gateway restored verified connections.",
     "answerable": true
   },
   {

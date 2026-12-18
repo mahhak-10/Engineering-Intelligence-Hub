@@ -3,7 +3,7 @@ param([switch]$SkipUnitTests, [switch]$Staging, [switch]$FrozenBenchmark, [strin
 $benchmarkArgs = @()
 $benchmarkSchema = $null
 if ($FrozenBenchmark) {
-    if (-not $Staging -or $PublicationSha256 -cne '38ed314c813d561b10ae5e7e2717d51941a8bf9b71ac41918ab3e9549d3f4721') {
+    if (-not $Staging -or $PublicationSha256 -cne '89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411') {
         throw 'Frozen benchmark requires -Staging and the approved full publication digest.'
     }
     $benchmarkArgs = @('--frozen-benchmark','--publication-sha256',$PublicationSha256)

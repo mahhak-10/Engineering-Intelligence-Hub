@@ -239,6 +239,9 @@ def test_embedding_recipe_mismatch_rejected_before_inference(route, verified, mo
 
 
 def test_pinned_client_uses_approved_asset_pins_and_keyword_does_not_initialize(monkeypatch, route):
+    monkeypatch.setattr(routing, "validate_frozen_corpus", lambda _: SimpleNamespace(
+        corpus_sha256=routing.APPROVED_CORPUS,
+    ))
     approval = routing.load_approval(routing.PROJECT_ROOT, routing.APPROVED_CORPUS)["recipe"]
     calls = []
 
@@ -296,6 +299,9 @@ def test_eval_cli_requires_unambiguous_approved_route(monkeypatch, flags, capsys
 def test_benchmark_output_provenance_under_mock_connection_gate(
     runner, monkeypatch, route, verified, tmp_path,
 ):
+    monkeypatch.setattr(routing, "validate_frozen_corpus", lambda _: SimpleNamespace(
+        corpus_sha256=routing.APPROVED_CORPUS,
+    ))
     # The production gate never returns an adapter in this step.
     connections = []
 

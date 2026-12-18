@@ -41,6 +41,18 @@ class PublicationError(RuntimeError):
     """A sanitized failure suitable for CLI output."""
 
 
+class PublicationVerificationError(PublicationError):
+    """Report only locally defined invariant codes and aggregate counts."""
+
+    def __init__(self, stage, destination, codes, **counts):
+        self.diagnostic = {
+            "stage": stage, "destination": destination, "codes": list(codes), **counts,
+        }
+
+    def __str__(self):
+        return json.dumps(self.diagnostic, sort_keys=True)
+
+
 def canonical_json(value) -> bytes:
     return json.dumps(
         value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
@@ -261,13 +273,31 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
     catalog = _relation_catalog(cursor, namespace_oid, owner)
     relations = sorted(row[0] for row in catalog if row[0] in RELATIONS)
     evidence = [vector, namespaces, catalog]
-    if (
-        not owned or not owner_only or relations != list(RELATIONS)
-        or {row[0] for row in catalog if row[1] == "i"} != _INDEXES
-        or any(not _safe_relation(row) for row in catalog)
-        or not _safe_indexes(catalog)
-    ):
-        return _state("conflict", vector, relations, evidence, conflicts=("namespace or relations differ",))
+    catalog_conflicts = []
+    if not owned:
+        catalog_conflicts.append("namespace_owner_mismatch")
+    if not owner_only:
+        catalog_conflicts.append("namespace_acl_not_owner_only")
+    relation_set_matches = (
+        relations == list(RELATIONS)
+        and {row[0] for row in catalog if row[1] == "i"} == _INDEXES
+        and all((row[1] == "r" and row[0] in RELATIONS)
+                or (row[1] == "i" and row[0] in _INDEXES) for row in catalog)
+    )
+    if not relation_set_matches:
+        catalog_conflicts.append("relation_or_index_set_mismatch")
+    if any(not row[4] for row in catalog):
+        catalog_conflicts.append("relation_owner_mismatch")
+    if any(not row[5] for row in catalog):
+        catalog_conflicts.append("relation_properties_unsafe")
+    if any(not row[6] for row in catalog):
+        catalog_conflicts.append("relation_acl_not_owner_only")
+    if any(not row[7] for row in catalog):
+        catalog_conflicts.append("index_not_valid_or_ready")
+    if relation_set_matches and not _safe_indexes(catalog):
+        catalog_conflicts.append("index_signature_mismatch")
+    if catalog_conflicts:
+        return _state("conflict", vector, relations, evidence, conflicts=catalog_conflicts)
     if lock_existing:
         names = ", ".join(f"ONLY {schema}.{name}" for name in RELATIONS)
         cursor.execute(f"LOCK TABLE {names} IN SHARE MODE")
@@ -277,15 +307,20 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
     layout = _relation_layout(cursor, namespace_oid)
     evidence.append(layout)
     if layout != _expected_layout(vector[0]):
-        return _state("conflict", vector, relations, evidence, conflicts=("table layout differs",))
+        codes = []
+        if [row[:-1] for row in layout] != [row[:-1] for row in _expected_layout(vector[0])]:
+            codes.append("column_layout_mismatch")
+        if any(not row[-1] for row in layout):
+            codes.append("column_acl_not_owner_only")
+        return _state("conflict", vector, relations, evidence, conflicts=codes)
     constraints = _constraints(cursor, namespace_oid)
     evidence.append(constraints)
     if not _valid_constraints(constraints, schema):
-        return _state("conflict", vector, relations, evidence, conflicts=("table constraints differ",))
+        return _state("conflict", vector, relations, evidence, conflicts=("constraint_set_mismatch",))
     exposed_roles = _unexpected_effective_roles(cursor, namespace_oid, owner)
     evidence.append(exposed_roles)
     if exposed_roles:
-        return _state("conflict", vector, relations, evidence, conflicts=("unexpected effective permissions",))
+        return _state("conflict", vector, relations, evidence, conflicts=("unauthorized_effective_object_access",))
 
     metadata = _catalog_rows(cursor, f"""
         SELECT format_version, publication_sha256, corpus_sha256, recipe_sha256,
@@ -293,10 +328,10 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
         FROM {schema}.metadata ORDER BY singleton LIMIT 2
     """)
     evidence.append(metadata)
-    if len(metadata) != 1 or metadata[0][1:4] != [
-        publication.publication_sha256, publication.corpus_sha256, publication.recipe_sha256,
-    ]:
-        return _state("conflict", vector, relations, evidence, conflicts=("publication metadata differs",))
+    if len(metadata) != 1:
+        return _state("conflict", vector, relations, evidence, conflicts=("publication_metadata_row_count_mismatch",))
+    if metadata[0][1:4] != [publication.publication_sha256, publication.corpus_sha256, publication.recipe_sha256]:
+        return _state("conflict", vector, relations, evidence, conflicts=("publication_metadata_identity_mismatch",))
 
     membership = publication.membership
     documents = sorted(_catalog_rows(cursor, f"""
@@ -316,15 +351,19 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
     )
     conflicts = []
     if documents != membership.documents:
-        conflicts.append("document membership differs")
-    if [row[:-2] for row in active] != membership.chunks or not all(
-        _valid_stored_vector(row) for row in active
-    ):
-        conflicts.append("active chunk membership, embeddings, or text-search projections differ")
-    if active != backup:
-        conflicts.append("active and backup rows differ")
-    if metadata != [publication.metadata(active)]:
-        conflicts.append("publication metadata does not describe the relations")
+        conflicts.append("document_membership_mismatch")
+    for name, rows in (("active", active), ("backup", backup)):
+        if [row[:-2] for row in rows] != membership.chunks:
+            conflicts.append(f"{name}_membership_mismatch")
+        if not all(_valid_stored_vector(row) for row in rows):
+            conflicts.append(f"{name}_vector_or_fts_invalid")
+    if [row[-2:] for row in active] != [row[-2:] for row in backup]:
+        conflicts.append("backup_vector_hash_mismatch")
+    expected_metadata = publication.metadata(active)
+    if metadata[0][:7] != expected_metadata[:7]:
+        conflicts.append("publication_metadata_format_or_count_mismatch")
+    if metadata[0][7:] != expected_metadata[7:]:
+        conflicts.append("publication_metadata_digest_mismatch")
     return _state(
         "conflict" if conflicts else "complete", vector, relations, evidence,
         documents=matched_documents, chunks=matched_chunks, conflicts=conflicts,
@@ -389,6 +428,50 @@ def _valid_constraints(rows, schema):
     return len(normalized) == len(expected) and set(normalized) == expected
 
 
+def require_strict_role_capabilities(cursor):
+    """Reject disallowed owner or broad role access even when no schema exists."""
+    rows = _catalog_rows(cursor, """
+        WITH capability_flags AS (
+            SELECT (
+                       pg_catalog.pg_has_role(r.oid, o.oid, 'USAGE')
+                       OR pg_catalog.pg_has_role(r.oid, o.oid, 'SET')
+                   ) AS owner_access,
+                   EXISTS (
+                       SELECT FROM pg_catalog.pg_roles b
+                       WHERE b.rolname = 'pg_read_all_data'
+                         AND (pg_catalog.pg_has_role(r.oid, b.oid, 'USAGE')
+                              OR pg_catalog.pg_has_role(r.oid, b.oid, 'SET'))
+                   ) AS broad_read,
+                   EXISTS (
+                       SELECT FROM pg_catalog.pg_roles b
+                       WHERE b.rolname = 'pg_write_all_data'
+                         AND (pg_catalog.pg_has_role(r.oid, b.oid, 'USAGE')
+                              OR pg_catalog.pg_has_role(r.oid, b.oid, 'SET'))
+                   ) AS broad_write
+            FROM pg_catalog.pg_roles r
+            CROSS JOIN pg_catalog.pg_roles o
+            WHERE o.rolname = current_user AND NOT r.rolsuper AND r.oid <> o.oid
+              AND NOT (r.oid < 16384 AND NOT r.rolcanlogin
+                       AND r.rolname IN ('pg_read_all_data', 'pg_write_all_data'))
+        )
+        SELECT count(*) FILTER (WHERE owner_access),
+               count(*) FILTER (WHERE broad_read),
+               count(*) FILTER (WHERE broad_write)
+        FROM capability_flags
+    """)
+    if len(rows) != 1 or len(rows[0]) != 3 or any(type(n) is not int or n < 0 for n in rows[0]):
+        raise PublicationVerificationError(
+            "role_capabilities", "not_inspected", ("role_capability_evidence_invalid",),
+        )
+    labels = ("unauthorized_owner_access", "unauthorized_effective_read", "unauthorized_effective_write")
+    conflicts = {label: n for label, n in zip(labels, rows[0]) if n}
+    if conflicts:
+        raise PublicationVerificationError(
+            "role_capabilities", "not_inspected", conflicts, role_counts=conflicts,
+        )
+    return True
+
+
 def _unexpected_effective_roles(cursor, namespace_oid, owner):
     # Include NOLOGIN application/group roles. The built-in broad-access roles
     # themselves are capabilities; a non-owner principal who can assume one
@@ -446,12 +529,6 @@ def _relation_catalog(cursor, namespace_oid, owner):
         LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
         WHERE c.relnamespace = %s ORDER BY c.relname COLLATE "C"
     """, (owner, namespace_oid))
-
-
-def _safe_relation(row):
-    name, kind = row[:2]
-    expected = (kind == "r" and name in RELATIONS) or (kind == "i" and name in _INDEXES)
-    return expected and all(row[4:8])
 
 
 def _safe_indexes(catalog):
@@ -606,15 +683,24 @@ def publish_absent(cursor, publication, prepared, vector_schema, *, ddl_hooks):
     )
     active = _read_chunks(cursor, schema, "chunks", vector_schema, len(prepared))
     if active != [row[1] for row in prepared]:
-        raise PublicationError("Persisted chunks differ from the prepared corpus")
+        raise PublicationVerificationError(
+            "prepared_active_rows", "unverified", ("prepared_active_rows_mismatch",),
+            expected_count=len(prepared), observed_count=len(active),
+        )
     cursor.execute(f"""
         INSERT INTO {schema}.metadata (
             singleton, format_version, publication_sha256, corpus_sha256, recipe_sha256,
             document_count, chunk_count, required_sources, documents_sha256, chunks_sha256
         ) VALUES (true, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """, publication.metadata(active))
-    if inspect_destination(cursor, publication)["kind"] != "complete":
-        raise PublicationError("Published corpus, backup, or permissions failed verification")
+    state = inspect_destination(cursor, publication)
+    if state["kind"] != "complete":
+        raise PublicationVerificationError(
+            "post_insert_verification", state["kind"],
+            state["conflicts"] or ("destination_absent",),
+            matched_documents=len(state["matching_documents"]),
+            matched_chunks=len(state["matching_chunks"]),
+        )
 
 
 def _fts_expression(dictionary):

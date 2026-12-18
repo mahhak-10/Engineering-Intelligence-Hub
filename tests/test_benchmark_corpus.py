@@ -7,6 +7,7 @@ import pytest
 
 from evaluation import benchmark_corpus as corpus
 from evaluation import provision_staging_corpus as provision
+from scripts.review_frozen_corpus import review_candidate
 
 
 @pytest.fixture
@@ -48,18 +49,17 @@ def validate(records, *, available_paths=None):
     )
 
 
-def test_committed_frozen_artifacts_validate():
-    preview = provision.build_preview()
+def test_synthetic_candidate_is_valid_and_approved_for_local_use():
+    preview = review_candidate()
     assert (
         preview["document_count"], preview["chunk_count"], preview["chunk_source_count"],
-        preview["question_count"], preview["covered_required_sources"],
+        preview["question_count"], preview["required_sources_covered"],
     ) == (44, 641, 44, 45, 28)
-    assert preview["required_source_count"] == 28
-    assert set(preview["artifacts"]) == set(corpus.ARTIFACT_PATHS)
-    assert len(preview["corpus_sha256"]) == 64
-    assert preview["embedding_recipe_status"] == "approved"
-    assert preview["database_access"] == "not_requested"
-    assert preview["publication_identity"]["schema"].startswith("bench_")
+    assert preview["unaffected_chunks"] == 608
+    assert preview["status"] == "approved_revision"
+    assert preview["corpus_sha256"] == provision.APPROVED_CORPUS
+    assert preview["embedding_recipe_sha256"] == provision.APPROVED_RECIPE
+    assert preview["schema"].startswith("bench_")
 
 
 @pytest.mark.parametrize(("index", "message"), [
@@ -267,14 +267,15 @@ def audit(event, args):
         raise AssertionError("Unexpected dotenv file access")
 
 sys.addaudithook(audit)
-from evaluation.provision_staging_corpus import main
-raise SystemExit(main([]))
+import json
+from scripts.review_frozen_corpus import review_candidate
+print(json.dumps(review_candidate()))
 """
     result = subprocess.run(
         [sys.executable, "-B", "-c", code], cwd=corpus.PROJECT_ROOT,
         check=True, capture_output=True, text=True,
     )
-    assert json.loads(result.stdout) == provision.build_preview()
+    assert json.loads(result.stdout) == review_candidate()
     assert not result.stderr
 
 

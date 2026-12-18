@@ -50,7 +50,12 @@ See the [recorded reproducibility result](../integration/pgvector/README.md#step
 
 The standalone staging preflight, retrieval evaluator and keyword diagnostic
 accept `--frozen-benchmark --publication-sha256 <full-approved-digest>`.
-The only approved publication selects `bench_38ed314c813d561b`.
+The approved synthetic corpus publication selects `bench_89a0b6dee9d09b81`.
+The previous `bench_38ed314c813d561b` and its version 3 staging plans are
+historical. Local offline preview can inspect the approved draft before its
+checkpoint; staging inspection and apply require a clean committed checkout,
+fresh plan, and separate authorization. Historical judgments and evaluation
+results cannot be treated as results for the revised corpus.
 The explicit route excludes `--schema` and never selects public relations.
 Application retrieval retains its existing public default. The standalone
 preflight without flags retains its legacy public coverage checks.
@@ -234,6 +239,20 @@ Inspection verifies a repeatable-read, read-only transaction and writes a
 new local plan file. Keep the plan outside the tracked checkout or under an
 ignored output directory.
 
+Inspection rejects unauthorized broad readers, broad writers, and roles that
+can use or assume the publication owner before it inspects the destination.
+This check needs no benchmark relations or embeddings. Apply checks again
+in a separate verified read-only transaction before loading embeddings and
+on the write connection before any publication DDL. No managed-platform role
+exception is enabled. Post-insert verification failures report fixed invariant
+codes, a verification stage and aggregate counts. Rollback acknowledgement
+and cleanup failures are reported without replacing the primary error.
+
+The [fictional incident candidate](INCIDENT_CORPUS_PROVENANCE.md) has a new
+corpus identity and awaits separate approval. Its review-only command writes
+no plan and opens no database connection. The historical approval remains
+bound to the prior corpus.
+
 The plan binds the Git checkpoint, corpus and recipe digests, model and
 tokenizer digests, publication digest, schema, target, membership, and the
 observed destination and DDL-hook fingerprints. Its approval digest is SHA-256 of sorted,
@@ -255,7 +274,7 @@ state check. A changed fingerprint, held lock, partial schema, or conflicting
 full publication digest stops the operation.
 
 The hook gate inventories `pg_event_trigger` and the bound functions, including
-their exact UTF-8 body hashes. Plan version 3 binds the inventory fingerprint,
+their exact UTF-8 body hashes. Plan version 4 binds the inventory fingerprint,
 hook policy, and recognized hooks. The session must use `session_replication_role=origin`, have
 catalog SELECT access, and have event triggers enabled when the server exposes
 that setting. Origin and always hooks on DDL start or end block apply when

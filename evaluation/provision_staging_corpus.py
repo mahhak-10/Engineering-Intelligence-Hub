@@ -9,7 +9,9 @@ from pathlib import Path
 
 from evaluation.benchmark_corpus import (
     PROJECT_ROOT,
+    REQUIRED_SOURCE_COUNT,
     CorpusValidationError,
+    FrozenCorpus,
     _read_json,
     benchmark_identity,
     embedding_recipe_sha256,
@@ -22,6 +24,7 @@ from evaluation.benchmark_publication import (
     Membership,
     Publication,
     PublicationError,
+    PublicationVerificationError,
     acquire_publication_lock,
     canonical_json,
     digest,
@@ -30,6 +33,7 @@ from evaluation.benchmark_publication import (
     prepare_rows,
     publish_absent,
     require_safe_ddl_hooks,
+    require_strict_role_capabilities,
     verify_expected_embeddings,
 )
 from evaluation.provenance import require_clean_tree
@@ -44,7 +48,7 @@ from evaluation.staging import (
 
 
 APPROVAL_FILE = "evaluation/approved_benchmark_recipe.json"
-APPROVED_CORPUS = "34da94994531a5a00b6232ccc74cd8d0e22cdfd11f7e1f67d35619fc820720b1"
+APPROVED_CORPUS = "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18"
 APPROVED_RECIPE = "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34"
 _HASH = re.compile(r"[0-9a-f]{64}")
 _MAX_PLAN_BYTES = 2 * 1024 * 1024
@@ -86,7 +90,24 @@ def load_approval(root, corpus_sha256):
 
 
 def build_preview(root: Path = PROJECT_ROOT) -> dict:
-    corpus = validate_frozen_corpus(root)
+    try:
+        corpus = validate_frozen_corpus(root)
+        checkout_status = "committed"
+    except CorpusValidationError as exc:
+        if str(exc) != "Frozen artifact differs from HEAD" or Path(root).resolve() != PROJECT_ROOT:
+            raise
+        # Offline preview may verify the approved draft before its checkpoint.
+        # Live inspection and apply still require load_frozen_corpus and a clean tree.
+        from scripts.review_frozen_corpus import review_candidate
+
+        candidate = review_candidate(root)
+        corpus = FrozenCorpus(
+            candidate["document_count"], candidate["chunk_count"],
+            candidate["chunk_source_count"], candidate["question_count"],
+            REQUIRED_SOURCE_COUNT, candidate["required_sources_covered"], candidate["corpus_sha256"],
+            candidate["artifacts"],
+        )
+        checkout_status = "approved_uncommitted_draft"
     publication = None
     if (root / APPROVAL_FILE).exists():
         approval = load_approval(root, corpus.corpus_sha256)
@@ -94,6 +115,7 @@ def build_preview(root: Path = PROJECT_ROOT) -> dict:
         publication = {"schema": schema, "publication_sha256": full_digest}
     return {
         "mode": "offline_preview",
+        "checkout_status": checkout_status,
         **asdict(corpus),
         "embedding_recipe_status": "approved" if publication is not None else "not_approved",
         "embedding_recipe_sha256": APPROVED_RECIPE if publication is not None else None,
@@ -149,7 +171,7 @@ def _plan(local, target, state, ddl_hooks):
     membership = publication.membership
     recipe = local.approval["recipe"]
     return {
-        "version": 3,
+        "version": 4,
         "git_commit": local.checkpoint,
         "corpus_sha256": publication.corpus_sha256,
         "recipe_sha256": publication.recipe_sha256,
@@ -263,6 +285,7 @@ def _transaction(target, *, writable, action, connection_factory=None):
     result = None
     operation = "database connection"
     committed = False
+    verification_error = None
     try:
         # _configured_pooler runs before either live command enters this function.
         if connection_factory is None:
@@ -295,6 +318,9 @@ def _transaction(target, *, writable, action, connection_factory=None):
                 ) from None
             committed = True
         result = pending
+    except PublicationVerificationError as exc:
+        verification_error = exc
+        raise
     except PublicationError:
         raise
     except Exception as exc:
@@ -302,6 +328,7 @@ def _transaction(target, *, writable, action, connection_factory=None):
     finally:
         if connection is not None:
             cleanup_error = None
+            failed_steps = []
             steps = []
             if cursor is not None:
                 steps.append((cursor, "close", "cursor closure"))
@@ -312,8 +339,15 @@ def _transaction(target, *, writable, action, connection_factory=None):
                 try:
                     getattr(resource, method)()
                 except BaseException as exc:
+                    failed_steps.append(method)
                     if cleanup_error is None:
                         cleanup_error = f"Provisioning cleanup failed during {label}: {type(exc).__name__}"
+            if verification_error is not None:
+                verification_error.diagnostic["rollback"] = (
+                    "failed" if "rollback" in failed_steps else "acknowledged"
+                )
+                if failed_steps:
+                    verification_error.diagnostic["cleanup_failures"] = failed_steps
             if cleanup_error and result is not None:
                 if committed:
                     cleanup_error += "; commit returned successfully, verify by read-only inspection"
@@ -331,12 +365,17 @@ def _verify_access_mode(cursor, expected):
 def inspect_staging(root):
     local = _load_local(root)
     target = _configured_pooler()
-    return _transaction(
-        target, writable=False,
-        action=lambda cursor: _plan(
-            local, target, inspect_destination(cursor, local.publication), inspect_ddl_hooks(cursor)
-        ),
-    )
+    def inspect(cursor):
+        require_strict_role_capabilities(cursor)
+        return _plan(
+            local, target, inspect_destination(cursor, local.publication), inspect_ddl_hooks(cursor),
+        )
+
+    return _transaction(target, writable=False, action=inspect)
+
+
+def _check_current_permissions(target):
+    _transaction(target, writable=False, action=require_strict_role_capabilities)
 
 
 def apply_reviewed_plan(root, plan, approved_digest):
@@ -344,6 +383,7 @@ def apply_reviewed_plan(root, plan, approved_digest):
     local = _load_local(root)
     target = _configured_pooler()
     expected_state, expected_hooks = _validate_plan(plan, local, target)
+    _check_current_permissions(target)
     # Inspection attests only stored state. Reuse needs its own independent
     # expectations, prepared before connecting or taking publication locks.
     prepared = _prepare(local, root)
@@ -354,6 +394,7 @@ def apply_reviewed_plan(root, plan, approved_digest):
     def execute(cursor):
         cursor.execute("SET LOCAL lock_timeout = '5s'")
         acquire_publication_lock(cursor, publication)
+        require_strict_role_capabilities(cursor)
         state = inspect_destination(cursor, publication, lock_existing=True)
         if canonical_json(state) != canonical_json(expected_state):
             raise PublicationError("Destination changed after review; run read-only inspection again")
