@@ -26,7 +26,7 @@ powershell.exe -NoProfile -File .\integration\evaluation\run_readonly_probes.ps1
 
 The script reviews all 18 planned variant memberships locally, then runs seven controls against the published corpus using only the retained encrypted reader credential and the verified instance identity. The controls vary top-k (3, 5, 8), vector source cap (unlimited, 1, 2), and retrieval mode at k=5. They use separate output directories keyed by instance and checkpoint. The guarded runner independently derives reference vectors for verification and never applies the publication again.
 
-The seven controls use the approved 641-chunk corpus. The 18 rechunked experiments are a separate comparison. None may be published or deleted until a dedicated variant writer and integration evidence demonstrate baseline immutability, exact variant membership and vector parity, fail-closed reuse, and rollback. Legacy cleanup remains disabled.
+The seven controls use the approved 641-chunk corpus. The [probe review](isolated_readonly_probes_2fc9e29.md) records which reports could be verified, the timeout and retry, and the separate variant workflow. Legacy cleanup remains disabled.
 
 ## Zero-provider-cost answer review
 

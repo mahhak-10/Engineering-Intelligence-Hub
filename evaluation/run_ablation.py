@@ -313,8 +313,8 @@ def variant_content_evidence(documents, chunks, chunk_size):
     }
 
 
-def review_frozen_variant_contents(plans):
-    """Derive review evidence from the local builder without opening a database."""
+def build_frozen_variant_contents(plans):
+    """Derive reproducible rows and review evidence without opening a database."""
     paths = ("knowledge_base", "scripts/build_chunks.py", "backend/ingest", "data/tokenizers")
 
     def builder_checkpoint():
@@ -337,6 +337,7 @@ def review_frozen_variant_contents(plans):
 
     documents = json.loads(build_chunks.MANIFEST_PATH.read_text(encoding="utf-8"))["documents"]
     by_recipe = {}
+    rows_by_schema = {}
     reviewed = []
     with TemporaryDirectory(prefix="eih-variant-review-") as scratch:
         artifact = Path(scratch) / "chunks.jsonl"
@@ -346,12 +347,20 @@ def review_frozen_variant_contents(plans):
             if recipe not in by_recipe:
                 with redirect_stdout(io.StringIO()):
                     build_chunks.main(*recipe, output_path=artifact)
-                by_recipe[recipe] = variant_content_evidence(documents, reindex.load_chunks(artifact), recipe[0])
-            evidence = {**by_recipe[recipe], "chunk_tokenizer_sha256": tokenizer_hash}
+                chunks = reindex.load_chunks(artifact)
+                by_recipe[recipe] = variant_content_evidence(documents, chunks, recipe[0]), chunks
+            membership_evidence, chunks = by_recipe[recipe]
+            evidence = {**membership_evidence, "chunk_tokenizer_sha256": tokenizer_hash}
             reviewed.append({**plan, "content": evidence, "content_review_sha256": digest([plan, evidence])})
+            rows_by_schema[plan["schema"]] = chunks
     if builder_checkpoint() != checkpoint:
         raise BenchmarkRoutingError("Variant builder or sources changed during review")
-    return reviewed
+    return reviewed, documents, rows_by_schema
+
+
+def review_frozen_variant_contents(plans):
+    """Produce content evidence without returning document text or chunks."""
+    return build_frozen_variant_contents(plans)[0]
 
 
 def create_variant_schema(schema, chunks_file, embedding_client, config_sha256, corpus_sha256):

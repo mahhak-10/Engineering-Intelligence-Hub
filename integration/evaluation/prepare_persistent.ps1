@@ -3,7 +3,8 @@ param(
     [string]$PythonPath = 'C:\Projects\engineering-intelligence-hub\.venv310\Scripts\python.exe',
     [string]$ApprovedPlanPath,
     [string]$ApprovePlanSha256,
-    [switch]$ResumeBaseline
+    [switch]$ResumeBaseline,
+    [string]$VariantCheckpoint
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,19 @@ $Schema = 'bench_89a0b6dee9d09b81'
 $PinnedImage = 'pgvector/pgvector:0.8.2-pg16-bookworm@sha256:6d5c7b5aa3eb2098a2365f6d8cff723fded9e0e680757908b0b144b47f9c069c'
 $evaluationDir = Join-Path $Root 'integration\evaluation'
 $stateDir = Join-Path $env:LOCALAPPDATA 'EIH\isolated-evaluation'
+$variantMode = $PSBoundParameters.ContainsKey('VariantCheckpoint')
+if ($variantMode) {
+    if ($VariantCheckpoint -cnotmatch '^[0-9a-f]{40}$' -or $VariantCheckpoint -ceq $Checkpoint -or
+        $ApprovedPlanPath -or $ApprovePlanSha256 -or $ResumeBaseline) {
+        throw 'Variant bootstrap requires a separate implementation checkpoint and profile.'
+    }
+    $Checkpoint = $VariantCheckpoint
+    $baselineRecord = Get-Content -LiteralPath (Join-Path $stateDir 'instance.json') -Raw | ConvertFrom-Json
+    if ($baselineRecord.instance_id -cnotmatch '^eih-eval-[0-9a-f]{12}$') {
+        throw 'The baseline instance record must be available.'
+    }
+    $stateDir = Join-Path $stateDir 'variant-instance'
+}
 $stateFile = Join-Path $stateDir 'instance.json'
 $secretNames = @('EIH_EVAL_ADMIN_PASSWORD', 'EIH_EVAL_PUBLISHER_PASSWORD',
                  'EIH_EVAL_READER_PASSWORD', 'EIH_ISOLATED_IDENTITY_MARKER')
@@ -86,6 +100,9 @@ try {
     else { $record = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json }
     $ComposeProject = $record.instance_id
     if ($ComposeProject -cnotmatch '^eih-eval-[0-9a-f]{12}$') { throw 'Invalid saved instance ID.' }
+    if ($variantMode -and $ComposeProject -ceq $baselineRecord.instance_id) {
+        throw 'Variant bootstrap cannot use the baseline volume or identity.'
+    }
     $ContainerName = "$ComposeProject-db"
     $VolumeName = "$ComposeProject-data"
     $NetworkName = "${ComposeProject}_evaluation"
@@ -189,6 +206,10 @@ print("Reader identity verified.")
     $readerProbe | & $PythonPath -B -
     if ($LASTEXITCODE) { throw 'Reader identity verification failed.' }
 
+    if ($variantMode) {
+        Write-Output "Separate variant instance verified: $ComposeProject"
+        return
+    }
     if ($approvedRun) {
         $resultsRoot = Join-Path $stateDir 'results'
         $runDir = Join-Path $resultsRoot ($ApprovePlanSha256.Substring(0, 16))

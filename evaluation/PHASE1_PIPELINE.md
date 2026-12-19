@@ -151,16 +151,15 @@ produces the 18 planned variant identities from the approved local baseline.
 Each binds the full baseline publication, the chunking parameters and builder
 version, retrieval parameters and approved embedding recipe, and an isolated
 `abl_<8 lowercase hex>` namespace. The dry run validates the local baseline.
-It cannot attest a database publication or existing variant. Frozen builds,
-execution, reuse and cleanup stay blocked pending approval of variant
-permissions and integration. Their future database contract requires
-verification before and after each operation, exact variant metadata and
-actual row/vector integrity before reuse, and retrieval scoped to the
-validated variant for both candidate branches. Keep variant writers unable
-to edit or drop baseline and backup relations. Require a distinct approved
-recipe for any model-changing variant. Treat namespace collisions as errors.
-Cleanup must verify the exact variant's identity and scope, reject outside
-dependencies and leave unrelated namespaces intact.
+It cannot attest a database publication or existing variant. The frozen
+variant runner uses another PostgreSQL instance with separate credentials
+and volumes. Its reviewed plan binds 18 schemas to the builder checkpoint,
+instance identities, exact membership and destination fingerprints. Apply
+requires explicit digest approval. The run verifies active and backup rows
+and vectors through guarded reader transactions. Unexpected schemas, hooks,
+or destination drift fail closed. Variant deletion remains disabled.
+Use the [operator commands](summaries/isolated_readonly_probes_2fc9e29.md)
+to validate with disposable synthetic data and prepare a plan for approval.
 
 Add `--isolated-evaluation --dry-run --review-content` to review the generated
 chunks locally. The content review checks every source and chunk identity,

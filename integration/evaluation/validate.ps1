@@ -1,5 +1,6 @@
 param(
-    [string]$PythonPath = (Join-Path $PSScriptRoot '..\..\.venv310\Scripts\python.exe')
+    [string]$PythonPath = (Join-Path $PSScriptRoot '..\..\.venv310\Scripts\python.exe'),
+    [switch]$VariantsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -330,7 +331,12 @@ try {
     Set-VerifiedDatabaseAddress $owned.Container
     Wait-HostDatabase
     Invoke-ValidationPython 'initialize.py' 'Persistent-volume identity verification after restart failed'
-    Invoke-ValidationPython 'cases.py' 'Synthetic PostgreSQL integration cases failed'
+    if ($VariantsOnly) {
+        Invoke-ValidationPython 'variant_cases.py' 'Synthetic variant PostgreSQL cases failed'
+    }
+    else {
+        Invoke-ValidationPython 'cases.py' 'Synthetic PostgreSQL integration cases failed'
+    }
     Write-Host 'Isolated PostgreSQL validation passed.'
 }
 catch {
