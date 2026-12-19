@@ -1,0 +1,950 @@
+{
+  "format_version": 1,
+  "git_commit": "2fc9e29d82730a95f5d240c7bdc406428e80e1b2",
+  "approved_plan_sha256": "eb1d93446823cf347f36b242e2d1752c1afeaa59dd746ea94253c79ef48bee89",
+  "instance_id": "eih-eval-e198809228f8",
+  "publication": {
+    "schema": "bench_89a0b6dee9d09b81",
+    "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+    "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+    "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+    "retrieval_mode": null,
+    "integrity": "independently_verified",
+    "document_count": 44,
+    "active_chunk_count": 641,
+    "backup_chunk_count": 641,
+    "required_sources": 28
+  },
+  "question_count": 45,
+  "settings": {
+    "top_k": 10,
+    "source_cap": 2,
+    "hybrid_keyword_mode": "legacy",
+    "rrf_k": 60
+  },
+  "modes": [
+    {
+      "mode": "vector",
+      "report": "vector_v0.0.4_cap2_isolated_baseline.json",
+      "report_sha256": "9b7e424473f33f74cb091278a6993780eed68a20ba43c13c9d3d2d23d993dadf",
+      "answerable_metrics": {
+        "count": 33,
+        "hit_at_1": 0.5758,
+        "hit_at_3": 0.7576,
+        "hit_at_5": 0.7576,
+        "hit_at_10": 0.8788,
+        "mrr": 0.6697,
+        "source_recall_at_5": 0.7071,
+        "source_recall_at_10": 0.7727,
+        "multi_source_question_count": 11,
+        "all_expected_sources_at_5": 0.0909,
+        "all_expected_sources_at_10": 0.0909
+      },
+      "answerable_misses": [
+        "q007",
+        "q010",
+        "q014",
+        "q018"
+      ],
+      "latency_ms": {
+        "p50": 1108.115,
+        "p95": 1525.5316,
+        "mean": 1165.966
+      },
+      "per_question": [
+        {
+          "id": "q001",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q002",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q003",
+          "first_relevant_rank": 3,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q004",
+          "first_relevant_rank": 3,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q005",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q006",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q007",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/docs/features.md"
+          ]
+        },
+        {
+          "id": "q008",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q009",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q010",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/docs/features.md",
+            "knowledge_base/requests_corpus/docs/advanced.rst",
+            "knowledge_base/requests_corpus/docs/quickstart.rst"
+          ]
+        },
+        {
+          "id": "q011",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 0.3333333333333333,
+          "source_recall_at_10": 0.6666666666666666,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/requests_corpus/code/adapters.py"
+          ]
+        },
+        {
+          "id": "q012",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 0.6666666666666666,
+          "source_recall_at_10": 0.6666666666666666,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/resolveconfig.js"
+          ]
+        },
+        {
+          "id": "q013",
+          "first_relevant_rank": 8,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js",
+            "knowledge_base/requests_corpus/code/auth.py"
+          ]
+        },
+        {
+          "id": "q014",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/dispatchrequest.js",
+            "knowledge_base/requests_corpus/code/adapters.py",
+            "knowledge_base/requests_corpus/code/exceptions.py"
+          ]
+        },
+        {
+          "id": "q015",
+          "first_relevant_rank": 6,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/dispatchrequest.js"
+          ]
+        },
+        {
+          "id": "q016",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q017",
+          "first_relevant_rank": 7,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.6666666666666666,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axios.js"
+          ]
+        },
+        {
+          "id": "q018",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/mergeconfig.js",
+            "knowledge_base/requests_corpus/docs/advanced.rst"
+          ]
+        },
+        {
+          "id": "q019",
+          "first_relevant_rank": 6,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.5,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js",
+            "knowledge_base/requests_corpus/code/sessions.py"
+          ]
+        },
+        {
+          "id": "q020",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q021",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q022",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q023",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q024",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q025",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 0.3333333333333333,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/interceptormanager.js"
+          ]
+        },
+        {
+          "id": "q026",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q027",
+          "first_relevant_rank": 3,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q028",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q029",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q030",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q031",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q032",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q033",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        }
+      ]
+    },
+    {
+      "mode": "keyword",
+      "report": "keyword_v0.1.0_cap2_isolated_baseline.json",
+      "report_sha256": "e1e03eaf5f50fa6d2701a1007a969c32d43482747f13445eaaba7b9b09bee6fe",
+      "answerable_metrics": {
+        "count": 33,
+        "hit_at_1": 0.303,
+        "hit_at_3": 0.5152,
+        "hit_at_5": 0.6061,
+        "hit_at_10": 0.697,
+        "mrr": 0.4283,
+        "source_recall_at_5": 0.5202,
+        "source_recall_at_10": 0.5758,
+        "multi_source_question_count": 11,
+        "all_expected_sources_at_5": 0.0909,
+        "all_expected_sources_at_10": 0.0909
+      },
+      "answerable_misses": [
+        "q004",
+        "q007",
+        "q008",
+        "q009",
+        "q015",
+        "q017",
+        "q019",
+        "q030",
+        "q031",
+        "q032"
+      ],
+      "latency_ms": {
+        "p50": 506.505,
+        "p95": 733.4512,
+        "mean": 541.1
+      },
+      "per_question": [
+        {
+          "id": "q001",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q002",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q003",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q004",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/requests_corpus/code/auth.py"
+          ]
+        },
+        {
+          "id": "q005",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q006",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q007",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/docs/features.md"
+          ]
+        },
+        {
+          "id": "q008",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js"
+          ]
+        },
+        {
+          "id": "q009",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/mergeconfig.js"
+          ]
+        },
+        {
+          "id": "q010",
+          "first_relevant_rank": 4,
+          "source_recall_at_5": 0.3333333333333333,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/docs/features.md",
+            "knowledge_base/requests_corpus/docs/quickstart.rst"
+          ]
+        },
+        {
+          "id": "q011",
+          "first_relevant_rank": 5,
+          "source_recall_at_5": 0.3333333333333333,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/dispatchrequest.js",
+            "knowledge_base/requests_corpus/code/adapters.py"
+          ]
+        },
+        {
+          "id": "q012",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 0.6666666666666666,
+          "source_recall_at_10": 0.6666666666666666,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/resolveconfig.js"
+          ]
+        },
+        {
+          "id": "q013",
+          "first_relevant_rank": 7,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js",
+            "knowledge_base/requests_corpus/code/auth.py"
+          ]
+        },
+        {
+          "id": "q014",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 0.5,
+          "source_recall_at_10": 0.5,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/dispatchrequest.js",
+            "knowledge_base/requests_corpus/code/exceptions.py"
+          ]
+        },
+        {
+          "id": "q015",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/composesignals.js",
+            "knowledge_base/axios_corpus/code/dispatchrequest.js"
+          ]
+        },
+        {
+          "id": "q016",
+          "first_relevant_rank": 3,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q017",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axios.js",
+            "knowledge_base/axios_corpus/code/dispatchrequest.js",
+            "knowledge_base/axios_corpus/code/interceptormanager.js"
+          ]
+        },
+        {
+          "id": "q018",
+          "first_relevant_rank": 6,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.5,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/requests_corpus/docs/advanced.rst"
+          ]
+        },
+        {
+          "id": "q019",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js",
+            "knowledge_base/incidents/axios-interceptor-incident.md",
+            "knowledge_base/incidents/requests-timeout-incident.md",
+            "knowledge_base/requests_corpus/code/sessions.py"
+          ]
+        },
+        {
+          "id": "q020",
+          "first_relevant_rank": 3,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q021",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q022",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q023",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q024",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q025",
+          "first_relevant_rank": 3,
+          "source_recall_at_5": 0.3333333333333333,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/interceptormanager.js"
+          ]
+        },
+        {
+          "id": "q026",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q027",
+          "first_relevant_rank": 8,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q028",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q029",
+          "first_relevant_rank": 4,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q030",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/incidents/requests-timeout-incident.md"
+          ]
+        },
+        {
+          "id": "q031",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/incidents/requests-timeout-incident.md"
+          ]
+        },
+        {
+          "id": "q032",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/incidents/axios-interceptor-incident.md"
+          ]
+        },
+        {
+          "id": "q033",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "report": "hybrid_v0.0.1_cap2_isolated_baseline.json",
+      "report_sha256": "6baf54f674805b5264aacbbe358bd22af34c34693da7e653b998d5cb3e39589f",
+      "answerable_metrics": {
+        "count": 33,
+        "hit_at_1": 0.3636,
+        "hit_at_3": 0.4242,
+        "hit_at_5": 0.5455,
+        "hit_at_10": 0.697,
+        "mrr": 0.443,
+        "source_recall_at_5": 0.4949,
+        "source_recall_at_10": 0.5707,
+        "multi_source_question_count": 11,
+        "all_expected_sources_at_5": 0.0909,
+        "all_expected_sources_at_10": 0.0909
+      },
+      "answerable_misses": [
+        "q004",
+        "q007",
+        "q008",
+        "q009",
+        "q014",
+        "q017",
+        "q019",
+        "q030",
+        "q031",
+        "q032"
+      ],
+      "latency_ms": {
+        "p50": 1239.215,
+        "p95": 2084.4416,
+        "mean": 1309.953
+      },
+      "per_question": [
+        {
+          "id": "q001",
+          "first_relevant_rank": 5,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q002",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q003",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q004",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/requests_corpus/code/auth.py"
+          ]
+        },
+        {
+          "id": "q005",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q006",
+          "first_relevant_rank": 5,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q007",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/docs/features.md"
+          ]
+        },
+        {
+          "id": "q008",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js"
+          ]
+        },
+        {
+          "id": "q009",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/mergeconfig.js"
+          ]
+        },
+        {
+          "id": "q010",
+          "first_relevant_rank": 8,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/docs/features.md",
+            "knowledge_base/requests_corpus/docs/quickstart.rst"
+          ]
+        },
+        {
+          "id": "q011",
+          "first_relevant_rank": 6,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/dispatchrequest.js",
+            "knowledge_base/requests_corpus/code/adapters.py"
+          ]
+        },
+        {
+          "id": "q012",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 0.6666666666666666,
+          "source_recall_at_10": 0.6666666666666666,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/resolveconfig.js"
+          ]
+        },
+        {
+          "id": "q013",
+          "first_relevant_rank": 4,
+          "source_recall_at_5": 0.3333333333333333,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js",
+            "knowledge_base/requests_corpus/code/auth.py"
+          ]
+        },
+        {
+          "id": "q014",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/dispatchrequest.js",
+            "knowledge_base/requests_corpus/code/adapters.py",
+            "knowledge_base/requests_corpus/code/exceptions.py"
+          ]
+        },
+        {
+          "id": "q015",
+          "first_relevant_rank": 6,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/dispatchrequest.js"
+          ]
+        },
+        {
+          "id": "q016",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q017",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axios.js",
+            "knowledge_base/axios_corpus/code/dispatchrequest.js",
+            "knowledge_base/axios_corpus/code/interceptormanager.js"
+          ]
+        },
+        {
+          "id": "q018",
+          "first_relevant_rank": 7,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.5,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/mergeconfig.js"
+          ]
+        },
+        {
+          "id": "q019",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/interceptormanager.js",
+            "knowledge_base/incidents/axios-interceptor-incident.md",
+            "knowledge_base/incidents/requests-timeout-incident.md",
+            "knowledge_base/requests_corpus/code/sessions.py"
+          ]
+        },
+        {
+          "id": "q020",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q021",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q022",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q023",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q024",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q025",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 0.3333333333333333,
+          "source_recall_at_10": 0.3333333333333333,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/axios_corpus/code/axioserror.js",
+            "knowledge_base/axios_corpus/code/interceptormanager.js"
+          ]
+        },
+        {
+          "id": "q026",
+          "first_relevant_rank": 2,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q027",
+          "first_relevant_rank": 6,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q028",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q029",
+          "first_relevant_rank": 1,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        },
+        {
+          "id": "q030",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/incidents/requests-timeout-incident.md"
+          ]
+        },
+        {
+          "id": "q031",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/incidents/requests-timeout-incident.md"
+          ]
+        },
+        {
+          "id": "q032",
+          "first_relevant_rank": null,
+          "source_recall_at_5": 0.0,
+          "source_recall_at_10": 0.0,
+          "missing_expected_sources_at_10": [
+            "knowledge_base/incidents/axios-interceptor-incident.md"
+          ]
+        },
+        {
+          "id": "q033",
+          "first_relevant_rank": 5,
+          "source_recall_at_5": 1.0,
+          "source_recall_at_10": 1.0,
+          "missing_expected_sources_at_10": []
+        }
+      ]
+    }
+  ]
+}

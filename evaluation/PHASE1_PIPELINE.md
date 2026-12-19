@@ -162,7 +162,38 @@ recipe for any model-changing variant. Treat namespace collisions as errors.
 Cleanup must verify the exact variant's identity and scope, reject outside
 dependencies and leave unrelated namespaces intact.
 
+Add `--isolated-evaluation --dry-run --review-content` to review the generated
+chunks locally. The content review checks every source and chunk identity,
+records the exact membership digest for each experiment, and reuses one build
+per distinct chunking recipe. It uses the verified local tokenizer cache and
+does not connect to PostgreSQL. Select the final modes after baseline results
+are available. The resulting content evidence is input to a later variant
+publication review.
+
 ### Offline provisioning preview
+
+For persistent local evaluation, run
+`powershell.exe -NoProfile -File .\integration\evaluation\prepare_persistent.ps1`
+from the primary checkout. It uses the reviewed detached worktree, verifies
+the pinned Docker image and loopback binding, bootstraps the database, and
+prints a read-only plan digest. The Windows account's encrypted deployment
+record and review plans live under `%LOCALAPPDATA%\EIH\isolated-evaluation`.
+Reuse that record on restart and retain the named volume. Review the exact
+instance, checkpoint, destination state, and plan digest before applying.
+
+After publication approval and successful verification, run
+`evaluation.run_eval` once each for `vector`, `keyword`, and `hybrid` with
+`--isolated-evaluation --frozen-benchmark --publication-sha256 <digest>`.
+Use a dedicated external `--output-dir` for the new baseline and leave older
+reports in place. The runner verifies the namespace and independently checks
+its stored vectors before scoring the frozen questions. Use these measured
+modes when finalizing the ablation matrix.
+
+The [recorded isolated baseline](summaries/isolated_baseline_2fc9e29.md) was
+published and independently verified on PostgreSQL 16 with pgvector 0.8.2.
+Vector is the benchmark winner. Keep the original results directory as
+evidence. The read-only probe and manual answer workflows in that report use
+separate outputs and preserve the baseline.
 
 Run `python -B -m evaluation.provision_staging_corpus` from a checkout that
 contains the utility for an **offline preview**. It checks the manifest, chunk
@@ -479,17 +510,20 @@ pass it as a command-line argument, or print it. Use the `--staging` flag on
 evaluation commands. The database guard rejects inherited production
 `DATABASE_URL` values rather than falling back to them.
 
-Answer evaluation requires `LLM_API_KEY` or `OPENAI_API_KEY`, an HTTPS
-`LLM_BASE_URL`, `JUDGE_MODEL`, and finite nonnegative answer/judge per-1K
-pricing values. Existing answer and judge retry loops bound the theoretical
-requests to at most four HTTP attempts per question per role; there is no
-configurable total-request cap, hard token cap, or hard spending enforcement.
-Reported token counts and costs are estimates and are not a budget guarantee.
-`run_answer_eval --staging` validates the provider configuration and then
-refuses to create clients or connect until a separately approved request,
-token, and spending control is implemented. The held-out model-assisted
-staging path is blocked for the same reason; retrieval-only evaluation remains
-available after database target validation.
+The staging and held-out provider paths remain blocked. The isolated answer
+runner uses `--budget-preview` to bind a proposed run to the committed corpus,
+reader instance, retrieval settings, and a fresh external output directory.
+The preview makes no database or provider requests. Approval of its digest
+is required before the paid run. The runner verifies the frozen publication,
+uses text-only requests with no HTTP retry, and records provider token usage
+and reserved attempts outside the checkout.
+
+The 45-question proposal allows at most 90 answer and 90 judge requests,
+including one rubric retry per role and question. Each request reserves the
+full model context at the conservative input rate and limits completion to
+1,024 tokens. The maximum estimated provider usage charge is $47.39 before
+taxes at the reviewed standard rates. Reconfirm pricing and model availability
+when approving a run. The provider has not been called during implementation.
 
 Evaluation answers and other external content may be exported as raw Markdown.
 Treat exported Markdown as untrusted input: downstream Markdown/HTML renderers

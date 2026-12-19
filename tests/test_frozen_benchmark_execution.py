@@ -1,9 +1,10 @@
 import json
+import hashlib
 from copy import deepcopy
 
 import pytest
 
-from evaluation import benchmark_reports, run_ablation, run_eval
+from evaluation import benchmark_reports, review_isolated_baseline, run_ablation, run_eval
 from evaluation.benchmark_routing import APPROVED_CORPUS, APPROVED_RECIPE, BenchmarkRoute, BenchmarkRoutingError
 from evaluation.benchmark_corpus import benchmark_identity
 
@@ -29,6 +30,78 @@ def test_frozen_ablation_plan_binds_all_18_namespaces(monkeypatch):
     assert by_name["header_off"]["chunking_recipe"]["header_prefix"] is False
     assert by_name["chunk_size_500"]["chunking_recipe"]["header_prefix"] is True
     assert by_name["keyword_only"]["mode"] == "keyword"
+
+
+@pytest.mark.parametrize("switches", [[], ["--run"], ["--cleanup-schema", "abl_00000000"]])
+def test_baseline_probes_only_print_read_only_matrix(monkeypatch, capsys, switches):
+    monkeypatch.setattr("sys.argv", [
+        "run_ablation", "--isolated-evaluation", "--frozen-benchmark", "--dry-run",
+        "--publication-sha256", approved_route().publication_sha256, "--baseline-probes", *switches,
+    ])
+    monkeypatch.setattr(run_ablation, "validate_local_benchmark", lambda root: None)
+    monkeypatch.setattr(run_ablation, "get_connection", lambda: pytest.fail("opened database"))
+    if switches:
+        with pytest.raises(SystemExit) as exc:
+            run_ablation.main()
+        assert exc.value.code == 2
+    else:
+        run_ablation.main()
+        probes = json.loads(capsys.readouterr().out)
+        assert len({probe["label"] for probe in probes}) == 7
+        assert len({(p["mode"], p["top_k"], p["source_cap"]) for p in probes}) == 7
+        assert all(probe["label"].startswith("baseline_") for probe in probes)
+
+
+def test_manual_packets_separate_reference_answers_and_verify_provenance():
+    chunk = dict(
+        source_path="knowledge_base/test.md", repo="test", doc_type="doc", heading_path=None,
+        symbol=None, start_line=5, end_line=6, text="review evidence",
+    )
+    hit = {**chunk, "rank": 1, "chunk_id": "fixture"}
+    row = dict(
+        id="q001", question="A question", answerable=True, expected_sources=[chunk["source_path"]],
+        reference_answer="reference only", retrieved=[hit],
+    )
+    prompts, rubric = review_isolated_baseline.manual_packets([row], {"fixture": chunk})
+    assert prompts[0]["passages"][0]["citation"] == 1
+    assert prompts[0]["passages"][0]["text"] == chunk["text"]
+    assert set(prompts[0]) == {"id", "question", "passages", "answer", "abstain"}
+    assert rubric[0]["reference_answer"] == "reference only"
+    hit["start_line"] = 7
+    with pytest.raises(ValueError, match="does not match"):
+        review_isolated_baseline.manual_packets([row], {"fixture": chunk})
+
+
+@pytest.mark.parametrize("problem", [None, "unlisted", "missing", "digest", "duplicate", "too_long"])
+def test_variant_content_evidence_checks_membership_and_content(problem):
+    docs = [{"path": f"knowledge_base/{name}.md", "repo": "fixture", "type": "doc"} for name in ("a", "b")]
+    rows = []
+    for doc in docs:
+        text = "synthetic chunk"
+        chunk_id = hashlib.sha256(f"{doc['path']}|1|{text}".encode()).hexdigest()
+        rows.append({
+            "chunk_id": chunk_id, "content_hash": chunk_id, "source_path": doc["path"],
+            "repo": "fixture", "doc_type": "doc", "heading_path": None, "symbol": None,
+            "start_line": 1, "end_line": 1, "text": text, "token_count": 2,
+        })
+    if problem == "unlisted":
+        rows[0]["source_path"] = "knowledge_base/other.md"
+    elif problem == "missing":
+        rows.pop()
+    elif problem == "digest":
+        rows[0]["text"] = "changed text"
+    elif problem == "duplicate":
+        rows.append(rows[0].copy())
+    elif problem == "too_long":
+        rows[0]["token_count"] = 4
+    if problem:
+        with pytest.raises(BenchmarkRoutingError):
+            run_ablation.variant_content_evidence(docs, rows, 3)
+    else:
+        evidence = run_ablation.variant_content_evidence(docs, rows, 3)
+        assert evidence["chunk_count"] == evidence["document_count"] == 2
+        assert len(evidence["membership_sha256"]) == 64
+        assert run_ablation.variant_content_evidence(docs, rows[::-1], 3) == evidence
 
 
 @pytest.mark.parametrize("args", [

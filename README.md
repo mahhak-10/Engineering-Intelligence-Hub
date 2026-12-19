@@ -43,7 +43,7 @@ Documents / Code / Issues
       Vector Database
           |
           v
-     Hybrid Retrieval
+     Vector Retrieval
           |
           v
           LLM
@@ -68,7 +68,9 @@ Run the offline backend unit suite with `.\scripts\test.ps1` (or `.\.venv310\Scr
 
 ## Answer evaluation
 
-After committing the tree and configuring `JUDGE_MODEL` plus separate answer/judge input and output prices (`EVAL_ANSWER_INPUT_PRICE_PER_1K`, `EVAL_ANSWER_OUTPUT_PRICE_PER_1K`, `EVAL_JUDGE_INPUT_PRICE_PER_1K`, and `EVAL_JUDGE_OUTPUT_PRICE_PER_1K`), run `python -m evaluation.run_answer_eval`. It writes JSON and a 15-row human review CSV under ignored `evaluation/results/` and stores metrics in `eval_runs`. Costs are estimates from tokenizer counts and configured prices. A human must fill all four rating fields (`pass`/`fail`) before `python -m evaluation.score_human_review` can calculate judge-human agreement.
+The [verified isolated retrieval baseline](evaluation/summaries/isolated_baseline_2fc9e29.md) favors vector retrieval (87.88% Hit@10, 0.6697 MRR). The guide includes a zero-provider-cost answer review using the saved vector results and a reader-only experiment command. Answer quality and rechunked variants are still pending.
+
+Answer evaluation uses the verified isolated frozen benchmark. Run a budget preview with `python -m evaluation.run_answer_eval --budget-preview --isolated-evaluation --frozen-benchmark --publication-sha256 <digest> --output-dir <fresh-external-folder>`. Review its approval digest before configuring a dedicated `EIH_ANSWER_API_KEY` and running the same command with `--approve-run-sha256 <digest>` in place of `--budget-preview`. Results and the 15-row human review CSV are saved in that folder. A human must fill all four rating fields (`pass`/`fail`) before `python -m evaluation.score_human_review` can calculate judge-human agreement.
 
 See [the Phase 1 evaluation pipeline guide](evaluation/PHASE1_PIPELINE.md) for retrieval/ablation scope, checkpoint resume rules, database writes, safe reruns, cleanup and validation limits.
 
@@ -78,5 +80,5 @@ See [the Phase 1 evaluation pipeline guide](evaluation/PHASE1_PIPELINE.md) for r
 - PDF indexing depends on PyMuPDF and supports text extraction; scanned/image-only PDFs need OCR, which is not included.
 - The upload library has no user authentication or per-user ownership. Deletion is limited to rows created under the `uploads/` namespace.
 - Rate limiting is process-local and is not a substitute for a shared production limiter.
-- The answer-evaluation run and its 15 human reviews have not been completed here. Judge-human agreement and target performance remain unknown until the provider run and human review are done.
+- Answer-quality scores and judge-human agreement are pending. The local review can measure correctness, grounding, citations and abstention without provider charges.
 - Production deployment and the requested recorded demo are not included in the local MVP.

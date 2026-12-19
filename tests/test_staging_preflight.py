@@ -1205,8 +1205,8 @@ def test_answer_runner_rejects_staging_before_clients_or_database(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_answer_eval.py", "--staging"])
     monkeypatch.setattr(runner, "require_clean_tree", lambda root: "synthetic-commit")
     monkeypatch.setattr(runner, "configure_staging_database", reject_staging_target)
-    monkeypatch.setattr(runner, "OpenAICompatibleClient", Client)
-    monkeypatch.setattr(runner, "get_connection", lambda: calls.append("database"))
+    monkeypatch.setattr(runner, "open_provider_client", lambda *_: Client())
+    monkeypatch.setattr(runner, "require_benchmark_execution", lambda *_: calls.append("database"))
 
     with pytest.raises(StagingConfigurationError, match="synthetic target rejected"):
         runner.main()
@@ -1233,8 +1233,8 @@ def test_answer_runner_blocks_missing_budgets_before_clients_or_database(monkeyp
             "answer", "judge", count * 4, count * 4
         ),
     )
-    monkeypatch.setattr(runner, "OpenAICompatibleClient", Client)
-    monkeypatch.setattr(runner, "get_connection", lambda: calls.append("database"))
+    monkeypatch.setattr(runner, "open_provider_client", lambda *_: Client())
+    monkeypatch.setattr(runner, "require_benchmark_execution", lambda *_: calls.append("database"))
 
     with pytest.raises(StagingConfigurationError, match="no enforced"):
         runner.main()

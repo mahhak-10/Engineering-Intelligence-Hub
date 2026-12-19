@@ -1,11 +1,15 @@
 """Build and evaluate corpus variants in isolated ``abl_<hash>`` schemas."""
 import argparse
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import math
+import os
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import uuid
 from pathlib import Path
@@ -28,7 +32,8 @@ bootstrap_benchmark_cli()
 
 from backend.db import get_connection
 from scripts import reindex
-from evaluation.benchmark_publication import digest
+from evaluation.benchmark_corpus import _validate_chunk_fields
+from evaluation.benchmark_publication import Membership, digest
 from evaluation.benchmark_reports import validate_report_comparison
 from evaluation.provenance import require_clean_tree
 from evaluation.run_eval import expected_report_filename, git_commit as git_code_version
@@ -238,6 +243,22 @@ def make_specs(best_mode, keyword_mode):
     return specs
 
 
+def baseline_retrieval_probes():
+    """Retrieval-only controls on the published corpus, separate from rechunked variants."""
+    return [
+        {"label": label, "mode": mode, "top_k": top_k, "source_cap": cap}
+        for label, mode, top_k, cap in (
+            ("baseline_topk_3", "vector", 3, 2),
+            ("baseline_topk_5", "vector", 5, 2),
+            ("baseline_topk_8", "vector", 8, 2),
+            ("baseline_sourcecap_none", "vector", 5, 0),
+            ("baseline_sourcecap_1", "vector", 5, 1),
+            ("baseline_keyword_topk_5", "keyword", 5, 2),
+            ("baseline_hybrid_topk_5", "hybrid", 5, 2),
+        )
+    ]
+
+
 def plan_frozen_variants(route, best_mode, keyword_mode, hybrid_leg):
     """Bind each planned experiment to the verified local baseline and its recipes."""
     validate_local_benchmark(ROOT)
@@ -263,6 +284,74 @@ def plan_frozen_variants(route, best_mode, keyword_mode, hybrid_leg):
     if len({item["schema"] for item in variants}) != len(variants):
         raise BenchmarkRoutingError("Frozen ablation namespaces collide")
     return variants
+
+
+def variant_content_evidence(documents, chunks, chunk_size):
+    """Validate exact document coverage and bind the variant's content and row metadata."""
+    source_types = {row["path"]: (row["repo"], row["type"]) for row in documents}
+    seen_ids = set()
+    covered = set()
+    for chunk in chunks:
+        _validate_chunk_fields(chunk)
+        source = chunk["source_path"]
+        if source_types.get(source) != (chunk["repo"], chunk["doc_type"]):
+            raise BenchmarkRoutingError("Variant chunk is outside the reviewed source inventory")
+        start = chunk["start_line"]
+        if type(start) is not int or chunk["token_count"] > chunk_size:
+            raise BenchmarkRoutingError("Variant chunk lacks valid line or token provenance")
+        expected = hashlib.sha256(f"{source}|{start}|{chunk['text']}".encode()).hexdigest()
+        if chunk["chunk_id"] != expected or chunk["content_hash"] != expected or expected in seen_ids:
+            raise BenchmarkRoutingError("Variant chunk identity is invalid or duplicated")
+        seen_ids.add(expected)
+        covered.add(source)
+    if not seen_ids or covered != set(source_types):
+        raise BenchmarkRoutingError("Variant does not cover the full frozen source inventory")
+    membership = Membership.from_corpus(documents, chunks)
+    return {
+        "document_count": len(documents), "chunk_count": len(chunks),
+        "membership_sha256": digest({"documents": membership.documents, "chunks": membership.chunks}),
+    }
+
+
+def review_frozen_variant_contents(plans):
+    """Derive review evidence from the local builder without opening a database."""
+    paths = ("knowledge_base", "scripts/build_chunks.py", "backend/ingest", "data/tokenizers")
+
+    def builder_checkpoint():
+        status = subprocess.check_output(["git", "status", "--porcelain", "--", *paths], cwd=ROOT)
+        if status.strip():
+            raise BenchmarkRoutingError("Variant source or builder files differ from HEAD")
+        return git_code_version()
+
+    checkpoint = builder_checkpoint()
+    if any(plan["chunking_recipe"]["builder_git_commit"] != checkpoint for plan in plans):
+        raise BenchmarkRoutingError("Variant builder checkpoint differs from the review plan")
+    cache = ROOT / "data" / "tokenizers"
+    tokenizer = cache / "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
+    tokenizer_hash = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+    if not tokenizer.is_file() or hashlib.sha256(tokenizer.read_bytes()).hexdigest() != tokenizer_hash:
+        raise BenchmarkRoutingError("Reviewed local chunk tokenizer cache is unavailable")
+    if os.environ.get("TIKTOKEN_CACHE_DIR", str(cache)) != str(cache) or os.environ.get("DATA_GYM_CACHE_DIR"):
+        raise BenchmarkRoutingError("Variant review requires the repository chunk tokenizer cache")
+    from scripts import build_chunks
+
+    documents = json.loads(build_chunks.MANIFEST_PATH.read_text(encoding="utf-8"))["documents"]
+    by_recipe = {}
+    reviewed = []
+    with TemporaryDirectory(prefix="eih-variant-review-") as scratch:
+        artifact = Path(scratch) / "chunks.jsonl"
+        for plan in plans:
+            chunking = plan["chunking_recipe"]
+            recipe = (chunking["chunk_size"], chunking["overlap"], chunking["header_prefix"])
+            if recipe not in by_recipe:
+                with redirect_stdout(io.StringIO()):
+                    build_chunks.main(*recipe, output_path=artifact)
+                by_recipe[recipe] = variant_content_evidence(documents, reindex.load_chunks(artifact), recipe[0])
+            evidence = {**by_recipe[recipe], "chunk_tokenizer_sha256": tokenizer_hash}
+            reviewed.append({**plan, "content": evidence, "content_review_sha256": digest([plan, evidence])})
+    if builder_checkpoint() != checkpoint:
+        raise BenchmarkRoutingError("Variant builder or sources changed during review")
+    return reviewed
 
 
 def create_variant_schema(schema, chunks_file, embedding_client, config_sha256, corpus_sha256):
@@ -469,6 +558,8 @@ def main():
     parser.add_argument("--best-keyword-mode", choices=["keyword", "keyword_or", "keyword_identifier", "keyword_combined"], default="keyword_combined")
     parser.add_argument("--hybrid-keyword-mode", choices=["legacy", "or", "identifier", "combined"], default="combined")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--review-content", action="store_true", help="Verify local variant chunks without database access.")
+    parser.add_argument("--baseline-probes", action="store_true", help="Print read-only controls on the published corpus.")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--cleanup-schema")
     parser.add_argument("--confirm-cleanup", action="store_true")
@@ -485,15 +576,27 @@ def main():
     args = parser.parse_args()
     try:
         route = parse_benchmark_route(args)
+        if args.baseline_probes:
+            if (route is None or not route.isolated or not args.dry_run or args.review_content
+                    or args.run or args.cleanup_schema or args.confirm_cleanup or args.validate_report):
+                raise BenchmarkRoutingError("Baseline probes require only the isolated frozen route and --dry-run")
+            validate_local_benchmark(ROOT)
+            print(json.dumps(baseline_retrieval_probes(), indent=2))
+            return
+        if args.review_content and (route is None or not route.isolated or not args.dry_run):
+            raise BenchmarkRoutingError("Content review requires the isolated frozen benchmark and --dry-run")
         if route is not None:
             if args.run or args.cleanup_schema or args.confirm_cleanup:
                 raise BenchmarkRoutingError(
                     "Frozen ablation writes, reuse and cleanup require an approved isolated variant role and integration"
                 )
             if not args.validate_report:
-                print(json.dumps(plan_frozen_variants(
+                plans = plan_frozen_variants(
                     route, args.best_mode, args.best_keyword_mode, args.hybrid_keyword_mode,
-                ), indent=2))
+                )
+                if args.review_content:
+                    plans = review_frozen_variant_contents(plans)
+                print(json.dumps(plans, indent=2))
                 return
     except BenchmarkRoutingError as exc:
         parser.error(str(exc))
