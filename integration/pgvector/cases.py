@@ -409,13 +409,17 @@ class IntegrationCases(unittest.TestCase):
             self.assertNotEqual(current["fingerprint"], absent["fingerprint"])
 
     def test_partial_insert_rolls_back_schema_and_rows(self):
-        from pg8000.dbapi import DatabaseError
-
         bad = [self.prepared[0][0].copy(), self.prepared[0][1]]
         bad[0][-1] = "[1,2]"
         with session() as (_, cursor):
-            with self.assertRaises(DatabaseError):
+            with self.assertRaises(self.pub.PublicationDatabaseError) as caught:
                 self.publish(cursor, [self.prepared[0], bad])
+            self.assertEqual(caught.exception.diagnostic, {
+                "stage": "insert_chunks",
+                "destination": "unverified",
+                "codes": ["database_error"],
+                "sqlstate": "22000",
+            })
         with session() as (_, cursor):
             self.assertEqual(self.pub.inspect_destination(cursor, self.publication)["kind"], "absent")
 

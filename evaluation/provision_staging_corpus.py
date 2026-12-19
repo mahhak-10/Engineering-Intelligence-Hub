@@ -6,6 +6,7 @@ import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from evaluation.benchmark_corpus import (
     PROJECT_ROOT,
@@ -23,10 +24,13 @@ from evaluation.benchmark_publication import (
     RELATIONS,
     Membership,
     Publication,
+    PublicationDatabaseError,
     PublicationError,
     PublicationVerificationError,
     acquire_publication_lock,
     canonical_json,
+    database_operation,
+    database_sqlstate,
     digest,
     inspect_ddl_hooks,
     inspect_destination,
@@ -41,8 +45,12 @@ from evaluation.staging import (
     AUTHORIZED_PROJECT_NAME,
     AUTHORIZED_PROJECT_REF,
     StagingConfigurationError,
+    StagingPreflightError,
     configure_staging_database,
+    resolve_isolated_role,
+    validate_isolated_instance_id,
     validate_staging_identity_marker,
+    verify_isolated_connection_identity,
     verify_staging_connection_identity,
 )
 
@@ -156,14 +164,24 @@ def _configured_pooler():
     return target
 
 
+def _configured_target(isolated=False, *, role="eih_publisher"):
+    return resolve_isolated_role(role) if isolated else _configured_pooler()
+
+
 def _target_binding(target):
-    return {
-        "project": AUTHORIZED_PROJECT_NAME,
+    binding = {
+        "project": ("isolated-evaluation" if target.endpoint_kind == "isolated_postgresql"
+                    else AUTHORIZED_PROJECT_NAME),
         "project_ref": AUTHORIZED_PROJECT_REF,
         "host": target.host,
         "port": target.port,
         "endpoint_kind": target.endpoint_kind,
+        "database": target.database,
+        "username": target.username,
     }
+    if target.endpoint_kind == "isolated_postgresql":
+        binding["instance_id"] = validate_isolated_instance_id(target.instance_id)
+    return binding
 
 
 def _plan(local, target, state, ddl_hooks):
@@ -236,6 +254,17 @@ def _require_plan_digest(plan, approved_digest):
 
 
 def _validate_plan(plan, local, target):
+    if target.endpoint_kind == "isolated_postgresql":
+        reviewed_target = plan.get("target")
+        if not isinstance(reviewed_target, dict):
+            raise PublicationError("Reviewed plan has no isolated target binding")
+        try:
+            reviewed_instance = validate_isolated_instance_id(reviewed_target.get("instance_id"))
+            current_instance = validate_isolated_instance_id(target.instance_id)
+        except StagingConfigurationError as exc:
+            raise PublicationError(str(exc)) from None
+        if reviewed_instance != current_instance:
+            raise PublicationError("Reviewed plan belongs to a different isolated database instance")
     state = plan.get("destination")
     _check_destination_plan(state, local.publication)
     hooks = plan.get("ddl_hooks")
@@ -280,31 +309,60 @@ def _prepare(local, root):
         raise PublicationError(f"Embedding preparation failed: {type(exc).__name__}") from None
 
 
-def _transaction(target, *, writable, action, connection_factory=None):
+def _transaction(target, *, writable, action, connection_factory=None, required_role=None):
+    from pg8000.dbapi import DatabaseError
+
     connection = cursor = None
     result = None
     operation = "database connection"
     committed = False
     verification_error = None
     try:
+        # The disposable fixture supplies its own guarded connection and
+        # substitutes the staging attestor. The stock attestor rejects None.
+        if target is None and (not callable(connection_factory) or writable or required_role is not None):
+            raise PublicationError("A database target is required outside guarded read-only inspection")
+        isolated = target is not None and target.endpoint_kind == "isolated_postgresql"
+        if (isolated
+                and (required_role not in ("eih_publisher", "eih_reader")
+                     or target.username != required_role
+                     or (writable and required_role != "eih_publisher"))):
+            raise PublicationError("Isolated database role does not match the requested operation")
         # _configured_pooler runs before either live command enters this function.
         if connection_factory is None:
-            from backend.db import get_connection
-            connection_factory = get_connection
+            if isolated:
+                from pg8000.dbapi import connect
+                parsed = urlsplit(target.url)
+                connection_factory = lambda: connect(
+                    host=target.host, port=target.port, database=target.database,
+                    user=target.username, password=unquote(parsed.password), ssl_context=False,
+                    timeout=10,
+                )
+            else:
+                from backend.db import get_connection
+                connection_factory = get_connection
         connection = connection_factory()
         operation = "transaction initialization"
         if connection.autocommit is not False:
             raise PublicationError("Provisioning requires a non-autocommit connection")
         cursor = connection.cursor()
-        cursor.execute(
-            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE" if writable else
-            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-        )
+        with database_operation("set_transaction_mode"):
+            cursor.execute(
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE" if writable else
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+            )
         if not writable:
             _verify_access_mode(cursor, "on")
-        cursor.execute("SET LOCAL search_path = pg_catalog, pg_temp")
+        with database_operation("set_transaction_search_path"):
+            cursor.execute("SET LOCAL search_path = pg_catalog, pg_temp")
         operation = "connection identity verification"
-        verify_staging_connection_identity(connection, target, require_pooler_marker=True)
+        if isolated:
+            try:
+                verify_isolated_connection_identity(connection, target)
+            except StagingPreflightError as exc:
+                raise PublicationError(f"Isolated connection identity verification failed: {exc}") from None
+        else:
+            verify_staging_connection_identity(connection, target, require_pooler_marker=True)
         if writable:
             _verify_access_mode(cursor, "off")
         operation = "destination inspection or publication"
@@ -312,9 +370,11 @@ def _transaction(target, *, writable, action, connection_factory=None):
         if writable and pending["status"] == "published":
             try:
                 connection.commit()
-            except BaseException:
+            except BaseException as exc:
+                sqlstate = database_sqlstate(exc) if isinstance(exc, DatabaseError) else None
+                detail = f" (commit_publication, SQLSTATE {sqlstate})" if sqlstate else ""
                 raise PublicationError(
-                    "Commit outcome is unknown; run read-only inspection before any retry"
+                    f"Commit outcome is unknown; run read-only inspection before any retry{detail}"
                 ) from None
             committed = True
         result = pending
@@ -323,6 +383,9 @@ def _transaction(target, *, writable, action, connection_factory=None):
         raise
     except PublicationError:
         raise
+    except DatabaseError as exc:
+        verification_error = PublicationDatabaseError(operation.replace(" ", "_"), exc)
+        raise verification_error from None
     except Exception as exc:
         raise PublicationError(f"Provisioning failed during {operation}: {type(exc).__name__}") from None
     finally:
@@ -356,32 +419,40 @@ def _transaction(target, *, writable, action, connection_factory=None):
 
 
 def _verify_access_mode(cursor, expected):
-    cursor.execute("SHOW transaction_read_only")
-    mode = cursor.fetchone()
+    with database_operation("verify_transaction_access_mode"):
+        cursor.execute("SHOW transaction_read_only")
+        mode = cursor.fetchone()
     if not isinstance(mode, (tuple, list)) or len(mode) != 1 or mode[0] != expected:
         raise PublicationError("Database transaction access mode does not match the command")
 
 
-def inspect_staging(root):
+def inspect_staging(root, *, isolated=False):
     local = _load_local(root)
-    target = _configured_pooler()
+    target = _configured_target(isolated, role="eih_publisher")
     def inspect(cursor):
         require_strict_role_capabilities(cursor)
+        state = (inspect_destination(cursor, local.publication, allow_reader=True)
+                 if isolated else inspect_destination(cursor, local.publication))
         return _plan(
-            local, target, inspect_destination(cursor, local.publication), inspect_ddl_hooks(cursor),
+            local, target, state,
+            inspect_ddl_hooks(cursor),
         )
 
-    return _transaction(target, writable=False, action=inspect)
+    return _transaction(target, writable=False, action=inspect,
+                        required_role="eih_publisher" if isolated else None)
 
 
 def _check_current_permissions(target):
-    _transaction(target, writable=False, action=require_strict_role_capabilities)
+    _transaction(
+        target, writable=False, action=require_strict_role_capabilities,
+        required_role="eih_publisher" if target.endpoint_kind == "isolated_postgresql" else None,
+    )
 
 
-def apply_reviewed_plan(root, plan, approved_digest):
+def apply_reviewed_plan(root, plan, approved_digest, *, isolated=False):
     _require_plan_digest(plan, approved_digest)
     local = _load_local(root)
-    target = _configured_pooler()
+    target = _configured_target(isolated, role="eih_publisher")
     expected_state, expected_hooks = _validate_plan(plan, local, target)
     _check_current_permissions(target)
     # Inspection attests only stored state. Reuse needs its own independent
@@ -392,10 +463,12 @@ def apply_reviewed_plan(root, plan, approved_digest):
     publication = local.publication
 
     def execute(cursor):
-        cursor.execute("SET LOCAL lock_timeout = '5s'")
+        with database_operation("set_publication_lock_timeout"):
+            cursor.execute("SET LOCAL lock_timeout = '5s'")
         acquire_publication_lock(cursor, publication)
         require_strict_role_capabilities(cursor)
-        state = inspect_destination(cursor, publication, lock_existing=True)
+        state = (inspect_destination(cursor, publication, lock_existing=True, allow_reader=True)
+                 if isolated else inspect_destination(cursor, publication, lock_existing=True))
         if canonical_json(state) != canonical_json(expected_state):
             raise PublicationError("Destination changed after review; run read-only inspection again")
         vector_schema = state["vector_extension"][0]
@@ -404,7 +477,11 @@ def apply_reviewed_plan(root, plan, approved_digest):
             verify_expected_embeddings(cursor, publication, prepared, vector_schema)
             status = "already_published"
         else:
-            publish_absent(cursor, publication, prepared, vector_schema, ddl_hooks=expected_hooks)
+            if isolated:
+                publish_absent(cursor, publication, prepared, vector_schema, ddl_hooks=expected_hooks,
+                               allow_reader=True)
+            else:
+                publish_absent(cursor, publication, prepared, vector_schema, ddl_hooks=expected_hooks)
             status = "published"
         return {
             "status": status,
@@ -414,7 +491,8 @@ def apply_reviewed_plan(root, plan, approved_digest):
             "independent_embeddings_verified": True,
         }
 
-    return _transaction(target, writable=True, action=execute)
+    return _transaction(target, writable=True, action=execute,
+                        required_role="eih_publisher" if isolated else None)
 
 
 class ProvisionParser(argparse.ArgumentParser):
@@ -431,6 +509,7 @@ def main(argv=None):
     parser.add_argument("--plan-out", type=Path)
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--approve-plan-sha256")
+    parser.add_argument("--isolated-evaluation", action="store_true")
     args = parser.parse_args(argv)
     if (
         args.inspect_staging != (args.plan_out is not None)
@@ -443,7 +522,7 @@ def main(argv=None):
             # Exclusive creation prevents overwriting a prior plan or any other file.
             if args.plan_out.exists():
                 raise PublicationError("Plan output already exists")
-            plan = inspect_staging(PROJECT_ROOT)
+            plan = inspect_staging(PROJECT_ROOT, isolated=args.isolated_evaluation)
             try:
                 with args.plan_out.open("xb") as output:
                     output.write(canonical_json(plan) + b"\n")
@@ -452,7 +531,15 @@ def main(argv=None):
             result = {"mode": "inspection", "plan_sha256": digest(plan), "destination": plan["destination"]["kind"]}
         elif args.apply:
             plan = _read_object(args.plan, _MAX_PLAN_BYTES)
-            result = apply_reviewed_plan(PROJECT_ROOT, plan, args.approve_plan_sha256)
+            plan_target = plan.get("target")
+            if not isinstance(plan_target, dict):
+                raise PublicationError("Reviewed plan has no valid target binding")
+            if plan_target.get("endpoint_kind") == "isolated_postgresql" and not args.isolated_evaluation:
+                raise PublicationError("Isolated plans require --isolated-evaluation")
+            if plan_target.get("endpoint_kind") != "isolated_postgresql" and args.isolated_evaluation:
+                raise PublicationError("Supabase plans cannot use --isolated-evaluation")
+            result = apply_reviewed_plan(PROJECT_ROOT, plan, args.approve_plan_sha256,
+                                         isolated=args.isolated_evaluation)
         else:
             result = build_preview()
     except (PublicationError, CorpusValidationError, StagingConfigurationError) as exc:

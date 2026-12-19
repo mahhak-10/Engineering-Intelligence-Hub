@@ -1,13 +1,25 @@
 import copy
 import json
 import re
+import subprocess
+import sys
+import traceback
+import unittest
+from types import SimpleNamespace
 
 import pytest
+from pg8000.dbapi import Cursor as PgCursor, DatabaseError
 
 from evaluation import benchmark_publication as db
 from evaluation import provision_staging_corpus as loader
 from evaluation.benchmark_corpus import PROJECT_ROOT, benchmark_identity
-from evaluation.staging import resolve_staging_database
+from evaluation.staging import (
+    StagingConfigurationError,
+    StagingDatabaseTarget,
+    resolve_isolated_role,
+    resolve_staging_database,
+)
+from integration.evaluation import cases as isolated_cases
 from tests.test_staging_preflight import DIRECT_URL, IDENTITY_MARKER, POOLER_URL, PROJECT_REF
 
 
@@ -579,13 +591,338 @@ def test_effective_permission_query_checks_role_assumption_and_inherited_acl(env
     cursor.value = [[16500]]
     assert db._unexpected_effective_roles(cursor, 123, 456) == [[16500]]
     _, sql, parameters = connection.calls[-1]
-    assert parameters == (456, 456, 456, 123, 123)
+    assert parameters == (456, False, 456, 456, False, 123, 123)
     for check in (
         "'USAGE'", "'SET'", "'pg_read_all_data'", "'pg_write_all_data'",
+        "'eih_reader'",
         "has_schema_privilege", "has_table_privilege", "has_any_column_privilege",
         "NOT r.rolsuper", "NOT r.rolcanlogin",
     ):
         assert check in sql
+
+
+def test_isolated_reader_cannot_enter_publication_write_transaction():
+    target = StagingDatabaseTarget(
+        "postgresql://eih_reader:synthetic@127.0.0.1:55432/eih_eval",
+        "127.0.0.1", "eih_reader", 55432, "eih_eval", "isolated_postgresql", "eih-eval-012345abcdef",
+    )
+    connect = lambda: pytest.fail("unauthorized writer attempted a connection")
+    with pytest.raises(db.PublicationError, match="role does not match"):
+        loader._transaction(
+            target, writable=True, action=lambda _: pytest.fail("reader wrote"),
+            connection_factory=connect, required_role="eih_publisher",
+        )
+
+
+def test_cli_preview_does_not_import_postgresql_driver():
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", """
+import sys
+def guard(event, args):
+    if event == 'import' and args[0].split('.')[0] == 'pg8000':
+        raise AssertionError('Offline preview imported the database driver')
+    if event.startswith('socket.'):
+        raise AssertionError('Offline preview opened a network socket')
+sys.addaudithook(guard)
+from evaluation.provision_staging_corpus import main
+main([])
+"""],
+        cwd=PROJECT_ROOT, check=True, capture_output=True, text=True,
+    )
+    assert json.loads(result.stdout)["database_access"] == "not_requested"
+
+
+def test_guarded_legacy_factory_keeps_read_only_mode_attestation_and_cleanup(environment, monkeypatch):
+    _, connection, _ = environment
+    connection.mode = "on"
+    verified = []
+
+    def attest(active, target, *, require_pooler_marker):
+        assert active is connection and target is None and require_pooler_marker
+        verified.append(active)
+
+    def inspect(_cursor):
+        assert verified == [connection]
+        return {"result": "synthetic"}
+
+    monkeypatch.setattr(loader, "verify_staging_connection_identity", attest)
+    assert loader._transaction(
+        None, writable=False, action=inspect, connection_factory=lambda: connection,
+    ) == {"result": "synthetic"}
+    assert connection.calls[0][1].endswith("REPEATABLE READ, READ ONLY")
+    assert ("rollback",) in connection.calls and ("close",) in connection.calls
+    assert ("commit",) not in connection.calls
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_missing_target_never_bypasses_production_identity(environment, writable):
+    _, connection, _ = environment
+    connection.mode = "on"
+    with pytest.raises(db.PublicationError, match="target is required|connection identity verification"):
+        loader._transaction(
+            None, writable=writable, action=lambda _: pytest.fail("unverified operation"),
+            connection_factory=lambda: connection,
+        )
+    assert ("commit",) not in connection.calls
+    if not writable:
+        assert ("rollback",) in connection.calls and ("close",) in connection.calls
+    else:
+        assert not connection.calls
+
+
+def _isolated_plan_target(instance_id):
+    return resolve_isolated_role("eih_publisher", {
+        "PYTHON_DOTENV_DISABLED": "1",
+        "EIH_EVAL_ID": instance_id,
+        "EIH_ISOLATED_IDENTITY_MARKER": "S" * 43,
+        "EIH_ISOLATED_PUBLISHER_URL": "postgresql://eih_publisher:synthetic-secret@127.0.0.1:55432/eih_eval",
+    })
+
+
+@pytest.mark.parametrize("instance_id", [None, "", "eih-eval-012345ABCDEf", "eih-eval-012345abcdef\n", 123])
+def test_isolated_target_rejects_malformed_instance_id(instance_id):
+    with pytest.raises(StagingConfigurationError, match="instance ID"):
+        _isolated_plan_target(instance_id)
+
+
+@pytest.mark.parametrize("change", ["cross_instance", "missing", "malformed"])
+def test_isolated_apply_rejects_bad_instance_binding_before_database_work(local, monkeypatch, change):
+    reviewed = _isolated_plan_target("eih-eval-012345abcdef")
+    current = _isolated_plan_target("eih-eval-fedcba543210") if change == "cross_instance" else reviewed
+    plan = plan_for(local, reviewed, state(local))
+    assert plan["target"]["instance_id"] == reviewed.instance_id
+    encoded = db.canonical_json(plan)
+    assert b"synthetic-secret" not in encoded and b"S" * 43 not in encoded
+    if change == "missing":
+        plan["target"].pop("instance_id")
+    elif change == "malformed":
+        plan["target"]["instance_id"] = "eih-eval-BAD"
+
+    monkeypatch.setattr(loader, "_load_local", lambda _: local)
+    monkeypatch.setattr(loader, "_configured_target", lambda *_args, **_kwargs: current)
+    monkeypatch.setattr(loader, "_check_current_permissions", lambda _: pytest.fail("database access"))
+    monkeypatch.setattr(loader, "_prepare", lambda *_: pytest.fail("embedding preparation"))
+    monkeypatch.setattr(loader, "_transaction", lambda *_args, **_kwargs: pytest.fail("database access"))
+    with pytest.raises(db.PublicationError, match="different isolated database instance|instance ID"):
+        loader.apply_reviewed_plan(PROJECT_ROOT, plan, db.digest(plan), isolated=True)
+
+
+def test_supabase_plan_still_validates_without_isolated_instance_binding(local, environment):
+    target, _, _ = environment
+    destination = state(local)
+    plan = plan_for(local, target, destination)
+    assert "instance_id" not in plan["target"]
+    assert loader._validate_plan(plan, local, target) == (destination, plan["ddl_hooks"])
+
+
+@pytest.mark.parametrize(("reader_acl", "expected"), [
+    ([16501, True, False, True, 4, 0], True),
+    ([16501, True, True, True, 4, 0], False),
+    ([16501, True, False, False, 4, 0], False),
+    ([16501, True, False, True, 3, 0], False),
+    ([16501, True, False, True, 4, 1], False),
+])
+def test_isolated_reader_acl_is_select_only(monkeypatch, reader_acl, expected):
+    responses = iter(([reader_acl], [[4]]))
+    monkeypatch.setattr(db, "_catalog_rows", lambda *_: next(responses))
+    assert db._reader_acl_safe(None, 123, 456) is expected
+
+
+def test_reader_acl_binds_namespace_to_postgres_oid_overload():
+    class DriverConnection:
+        _in_transaction = True
+
+        def execute_unnamed(self, statement, *, vals, oids, stream):
+            assert oids == ()  # pg8000 leaves the parameter types to PostgreSQL.
+            if "has_schema_privilege" in statement:
+                assert "has_schema_privilege(r.oid, $1::oid, 'USAGE')" in statement
+                assert "has_schema_privilege(r.oid, $2::oid, 'CREATE')" in statement
+                assert vals == (16500,) * 5
+                return SimpleNamespace(rows=[[16501, True, False, True, 4, 0]], columns=[{}] * 6)
+            assert vals == (16500,)
+            return SimpleNamespace(rows=[[4]], columns=[{}])
+
+    assert db._reader_acl_safe(PgCursor(DriverConnection()), 16500, 16499)
+
+
+def test_isolated_owner_only_destination_cannot_count_as_reader_verified(local, monkeypatch):
+    monkeypatch.setattr(db, "_catalog_rows", lambda *_: [[16500, 16501, True, True]])
+    monkeypatch.setattr(db, "vector_extension", lambda _: ["extensions", "0.8.2"])
+    monkeypatch.setattr(db, "_relation_catalog", _mock_catalog)
+    monkeypatch.setattr(db, "_reader_acl_safe", lambda *_: False)
+    state = db.inspect_destination(None, local.publication, allow_reader=True)
+    assert state["kind"] == "conflict"
+    assert "isolated_reader_acl_mismatch" in state["conflicts"]
+
+
+@pytest.mark.parametrize(("phase", "sqlstate", "operation"), [
+    ("query", "42501", "inspect_ddl_hook_settings"),
+    ("ddl", "42601", "create_schema"),
+    ("batch", "23503", "insert_documents"),
+])
+def test_database_failure_preserves_only_operation_sqlstate_and_rollback(
+    phase, sqlstate, operation, environment, local, monkeypatch,
+):
+    target, connection, _ = environment
+    native_error = DatabaseError({"C": sqlstate, "M": "private diagnostic", "D": "private SQL parameter"})
+    old_execute = Cursor.execute
+
+    def execute(cursor, sql, params=()):
+        if ((phase == "query" and "session_replication_role" in sql)
+                or (phase == "ddl" and sql.startswith("CREATE SCHEMA"))):
+            raise native_error
+        old_execute(cursor, sql, params)
+
+    def execute_many(cursor, sql, params):
+        raise native_error
+
+    monkeypatch.setattr(Cursor, "execute", execute)
+    monkeypatch.setattr(Cursor, "executemany", execute_many)
+    with pytest.raises(db.PublicationDatabaseError) as err:
+        loader._transaction(
+            target, writable=True, connection_factory=lambda: connection,
+            action=lambda cursor: db.publish_absent(cursor, local.publication, [], "extensions", ddl_hooks=SAFE_HOOKS),
+        )
+    assert err.value.diagnostic == {
+        "stage": operation, "destination": "unverified", "codes": ["database_error"],
+        "sqlstate": sqlstate, "rollback": "acknowledged",
+    }
+    rendered = "".join(traceback.format_exception(type(err.value), err.value, err.tb))
+    assert "private diagnostic" not in rendered and "private SQL parameter" not in rendered
+    assert ("rollback",) in connection.calls and ("commit",) not in connection.calls
+
+
+def test_synthetic_setup_reports_shared_failure_once(monkeypatch):
+    calls = []
+
+    def fail(cls):
+        calls.append(cls)
+        raise db.PublicationError("synthetic setup stopped")
+
+    monkeypatch.setattr(isolated_cases, "os", SimpleNamespace(environ={
+        "PYTHON_DOTENV_DISABLED": "1", "EIH_EVAL_ID": "eih-eval-012345abcdef",
+    }))
+    monkeypatch.setattr(isolated_cases, "_synthetic_fixture", lambda: (None, None, None))
+    monkeypatch.setattr(isolated_cases.IsolatedPostgresCases, "_publish", classmethod(fail))
+
+    class Fixture(isolated_cases.IsolatedPostgresCases):
+        pass
+
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(Fixture)
+    assert suite.countTestCases() == 6
+    result = unittest.TestResult()
+    suite.run(result)
+    assert calls == [Fixture] and len(result.errors) == 1 and result.testsRun == 0
+    assert "synthetic setup stopped" in result.errors[0][1]
+
+
+def test_grant_only_hook_blocks_publication(environment):
+    _, connection, _ = environment
+    connection.hooks = [hook_row(name="unexpected_grant_hook", tags=["GRANT"])]
+    cursor = connection.cursor()
+    review = db.inspect_ddl_hooks(cursor)
+    assert review["relevant_enabled"] == 1
+    with pytest.raises(db.PublicationError, match="Enabled DDL event hooks"):
+        db.require_safe_ddl_hooks(cursor, review)
+
+
+def test_isolated_reader_ownership_check_uses_publisher(monkeypatch, local):
+    queries = []
+
+    def catalog(_cursor, sql, params=()):
+        queries.append((sql, params))
+        if "pg_extension" in sql:
+            return [["extensions", "0.8.2"]]
+        assert "'eih_publisher'" in sql and params == (True, local.publication.schema)
+        return []
+
+    monkeypatch.setattr(db, "_catalog_rows", catalog)
+    assert db.inspect_destination(None, local.publication, allow_reader=True)["kind"] == "absent"
+    assert len(queries) == 2
+
+
+def test_isolated_publication_grants_only_verified_reader_select(local, monkeypatch):
+    class Client:
+        def embed(self, _texts):
+            return [[1.0] + [0.0] * 383]
+
+    class Cursor:
+        def __init__(self):
+            self.sql = []
+
+        def execute(self, sql, params=()):
+            self.sql.append((sql, params))
+
+        def executemany(self, sql, params):
+            self.sql.append((sql, params))
+
+    cursor = Cursor()
+    prepared = db.prepare_rows(local.chunks, Client(), local.publication.membership)
+    expected = [prepared[0][1]]
+    inspections = []
+
+    def inspect(_cursor, _publication, *, allow_reader=False):
+        inspections.append(allow_reader)
+        return {"kind": "complete", "conflicts": [], "matching_documents": ["d"],
+                "matching_chunks": ["c"]}
+
+    monkeypatch.setattr(db, "require_safe_ddl_hooks", lambda *_: None)
+    monkeypatch.setattr(db, "_read_chunks", lambda *_: expected)
+    monkeypatch.setattr(db, "inspect_destination", inspect)
+    db.publish_absent(
+        cursor, local.publication, prepared, "extensions", ddl_hooks={}, allow_reader=True,
+    )
+    statements = [sql for sql, _ in cursor.sql]
+    assert inspections == [False, True]
+    assert f"GRANT USAGE ON SCHEMA {local.publication.schema} TO eih_reader" in statements
+    assert any(sql.startswith("GRANT SELECT ON TABLE ") and "TO eih_reader" in sql
+               for sql in statements)
+
+
+def test_isolated_publication_reuse_revalidates_reader_acl_and_embeddings(local, monkeypatch):
+    target = StagingDatabaseTarget(
+        "postgresql://eih_publisher:synthetic@127.0.0.1:55432/eih_eval",
+        "127.0.0.1", "eih_publisher", 55432, "eih_eval", "isolated_postgresql", "eih-eval-012345abcdef",
+    )
+    destination = state(local, "complete")
+    plan = plan_for(local, target, destination)
+    transaction_calls = []
+    inspected = []
+    embedding_checks = []
+    monkeypatch.setattr(loader, "_configured_target", lambda isolated, *, role: (
+        target if isolated and role == "eih_publisher" else pytest.fail("publisher role bypass")
+    ))
+    monkeypatch.setattr(loader, "_load_local", lambda _root: local)
+    monkeypatch.setattr(loader, "_checkpoint", lambda _root: local.checkpoint)
+    monkeypatch.setattr(loader, "_check_current_permissions", lambda supplied: supplied is target)
+    monkeypatch.setattr(loader, "_prepare", lambda *_: ["independent synthetic preparation"])
+    monkeypatch.setattr(loader, "acquire_publication_lock", lambda *_: None)
+    monkeypatch.setattr(loader, "require_strict_role_capabilities", lambda *_: True)
+    monkeypatch.setattr(loader, "require_safe_ddl_hooks", lambda *_: None)
+
+    def inspect(_cursor, publication, *, lock_existing, allow_reader=False):
+        inspected.append((publication, lock_existing, allow_reader))
+        return destination
+
+    monkeypatch.setattr(loader, "inspect_destination", inspect)
+    monkeypatch.setattr(loader, "verify_expected_embeddings", lambda *args: embedding_checks.append(args))
+
+    class Cursor:
+        def execute(self, *_args):
+            pass
+
+    def transaction(supplied_target, *, writable, action, required_role):
+        transaction_calls.append((supplied_target, writable, required_role))
+        return action(Cursor())
+
+    monkeypatch.setattr(loader, "_transaction", transaction)
+    result = loader.apply_reviewed_plan(
+        PROJECT_ROOT, plan, db.digest(plan), isolated=True,
+    )
+    assert result["status"] == "already_published"
+    assert inspected == [(local.publication, True, True)]
+    assert embedding_checks and embedding_checks[0][1] == local.publication
+    assert transaction_calls == [(target, True, "eih_publisher")]
 
 
 def test_constraint_query_checks_enforcement_and_foreign_key_triggers(local, environment):

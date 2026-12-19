@@ -18,6 +18,7 @@ from evaluation.provision_staging_corpus import (
     APPROVED_CORPUS,
     APPROVED_RECIPE,
     _configured_pooler,
+    _configured_target,
     _load_local,
     _prepare,
     _transaction,
@@ -33,10 +34,12 @@ class BenchmarkRoutingError(ValueError):
 class BenchmarkRoute:
     schema: str
     publication_sha256: str
+    isolated: bool = False
 
     def __post_init__(self):
         expected_schema, expected_digest = benchmark_identity(APPROVED_CORPUS, APPROVED_RECIPE)
         if (type(self.schema) is not str or type(self.publication_sha256) is not str
+                or type(self.isolated) is not bool
                 or self.schema != expected_schema or self.publication_sha256 != expected_digest):
             raise BenchmarkRoutingError("Frozen benchmark schema or publication identity is not approved")
         validate_benchmark_schema_name(self.schema)
@@ -59,24 +62,27 @@ def bootstrap_benchmark_cli():
 def add_benchmark_arguments(parser):
     parser.add_argument("--frozen-benchmark", action="store_true")
     parser.add_argument("--publication-sha256")
+    parser.add_argument("--isolated-evaluation", action="store_true")
 
 
 def parse_benchmark_route(args):
     if not args.frozen_benchmark:
-        if args.publication_sha256 is not None:
-            raise BenchmarkRoutingError("--publication-sha256 requires --frozen-benchmark")
+        if args.publication_sha256 is not None or getattr(args, "isolated_evaluation", False):
+            raise BenchmarkRoutingError("Benchmark routing options require --frozen-benchmark")
         return None
     if getattr(args, "schema", None) is not None:
         raise BenchmarkRoutingError("--frozen-benchmark cannot be combined with --schema")
     schema, _ = benchmark_identity(APPROVED_CORPUS, APPROVED_RECIPE)
-    return BenchmarkRoute(schema, args.publication_sha256)
+    isolated = bool(getattr(args, "isolated_evaluation", False))
+    if isolated and getattr(args, "staging", False):
+        raise BenchmarkRoutingError("Isolated evaluation cannot be combined with --staging")
+    return BenchmarkRoute(schema, args.publication_sha256, isolated)
 
 
-def _require_database_integration():
-    # Enable only in a reviewed change after the disposable PostgreSQL gate.
-    raise BenchmarkRoutingError(
-        "Frozen benchmark execution is blocked pending verified publication preflight integration"
-    )
+def _require_database_integration(isolated=False):
+    # Managed staging remains blocked; only the explicitly selected local target is enabled.
+    if isolated is not True:
+        raise BenchmarkRoutingError("Frozen benchmark execution requires --isolated-evaluation")
 
 
 @dataclass(frozen=True)
@@ -87,7 +93,8 @@ class VerifiedBenchmarkExecution:
     root: Path = PROJECT_ROOT
 
     def __post_init__(self):
-        _require_database_integration()
+        if not self.route.isolated:
+            _require_database_integration()
         if type(self.route) is not BenchmarkRoute:
             raise BenchmarkRoutingError("A validated benchmark route is required")
         local = _load_local(self.root)
@@ -95,7 +102,8 @@ class VerifiedBenchmarkExecution:
         if (publication.schema != self.route.schema
                 or publication.publication_sha256 != self.route.publication_sha256):
             raise BenchmarkRoutingError("Local frozen publication does not match the requested route")
-        target = _configured_pooler()
+        target = (_configured_target(True, role="eih_reader") if self.route.isolated
+                  else _configured_pooler())
         # Independently rederive vectors before opening any database transaction.
         prepared = _prepare(local, self.root)
         object.__setattr__(self, "_publication", publication)
@@ -103,7 +111,8 @@ class VerifiedBenchmarkExecution:
         object.__setattr__(self, "_prepared", prepared)
 
     def _verified_operation(self, action):
-        _require_database_integration()
+        if not self.route.isolated:
+            _require_database_integration()
 
         def verified_action(cursor):
             cursor.execute("SHOW transaction_isolation")
@@ -111,7 +120,8 @@ class VerifiedBenchmarkExecution:
             if list(mode or ()) != ["repeatable read"]:
                 raise PublicationError("Frozen benchmark requires repeatable read isolation")
             publication = self._publication
-            state = inspect_destination(cursor, publication)
+            state = (inspect_destination(cursor, publication, allow_reader=True)
+                     if self.route.isolated else inspect_destination(cursor, publication))
             if state["kind"] != "complete":
                 raise PublicationError("Frozen benchmark publication or backup failed structural verification")
             vector_schema = state["vector_extension"][0]
@@ -119,7 +129,10 @@ class VerifiedBenchmarkExecution:
             return {"result": action(cursor, vector_schema)}
 
         try:
-            return _transaction(self._target, writable=False, action=verified_action)["result"]
+            return _transaction(
+                self._target, writable=False, action=verified_action,
+                required_role="eih_reader" if self.route.isolated else None,
+            )["result"]
         except Exception as exc:
             if isinstance(exc, PublicationError):
                 raise BenchmarkRoutingError(str(exc)) from None
@@ -131,7 +144,8 @@ class VerifiedBenchmarkExecution:
                hybrid_keyword_mode="legacy", vector_weight=1.0, keyword_weight=1.0, rrf_k=None):
         from backend import retrieval
 
-        _require_database_integration()
+        if not self.route.isolated:
+            _require_database_integration()
         if (type(query) is not str or type(match_count) is not int
                 or type(mode) is not str or type(hybrid_keyword_mode) is not str
                 or any(type(weight) not in (int, float) or not math.isfinite(weight)

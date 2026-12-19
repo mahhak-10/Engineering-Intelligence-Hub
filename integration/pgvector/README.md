@@ -63,9 +63,22 @@ a verified private database IP, and matching database, role and fixture marker.
 Only the fixture uses the synthetic, non-TLS local connection. Staging TLS and
 identity helpers remain unchanged.
 
-After preserving any requested results, verify Compose ownership with
-`docker compose @FixtureCompose ps -a` and
-`docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$($env:EIH_FIXTURE_ID)_isolated"`.
+After preserving any requested results, verify Compose ownership and read
+the network's labels from JSON. This avoids nested native argument quotes in
+Windows PowerShell 5.1.
+
+```powershell
+docker compose @FixtureCompose ps -a
+if ($LASTEXITCODE) { throw 'Fixture container inspection failed.' }
+$labelJson = docker network inspect --format '{{json .Labels}}' "${env:EIH_FIXTURE_ID}_isolated"
+if ($LASTEXITCODE) { throw 'Fixture network inspection failed.' }
+$labels = $labelJson | ConvertFrom-Json -ErrorAction Stop
+if ($labels.'com.docker.compose.project' -cne $env:EIH_FIXTURE_ID -or
+    $labels.'com.docker.compose.network' -cne 'isolated') {
+    throw 'Fixture network labels do not match this project.'
+}
+```
+
 For a partial startup, verify any surviving resource's labels individually.
 Then run `docker compose @FixtureCompose down` with the same recorded project.
 Do not use a global prune or remove shared images. A fresh run requires a new

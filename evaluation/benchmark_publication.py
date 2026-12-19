@@ -5,6 +5,7 @@ import json
 import math
 import re
 import struct
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from evaluation.benchmark_corpus import validate_benchmark_schema_name
@@ -22,7 +23,7 @@ _INDEXES = {
 _HASH = re.compile(r"[0-9a-f]{64}")
 _IDENTIFIER = re.compile(r"[a-z_][a-z_0-9]{0,62}")
 _COMMAND_TAG = re.compile(r"[A-Z][A-Z0-9_]*(?: [A-Z][A-Z0-9_]*)*")
-_DDL_TAGS = {"CREATE SCHEMA", "CREATE TABLE", "ALTER TABLE", "CREATE INDEX", "REVOKE"}
+_DDL_TAGS = {"CREATE SCHEMA", "CREATE TABLE", "ALTER TABLE", "CREATE INDEX", "GRANT", "REVOKE"}
 _TAG_EVENTS = {"ddl_command_start", "ddl_command_end"}
 _OTHER_EVENTS = {"sql_drop", "table_rewrite", "login"}
 
@@ -51,6 +52,40 @@ class PublicationVerificationError(PublicationError):
 
     def __str__(self):
         return json.dumps(self.diagnostic, sort_keys=True)
+
+
+def database_sqlstate(exc):
+    fields = exc.args[0] if exc.args else None
+    code = fields.get("C") if type(fields) is dict else None
+    return code if type(code) is str and re.fullmatch(r"[0-9A-Z]{5}", code) else None
+
+
+class PublicationDatabaseError(PublicationVerificationError):
+    def __init__(self, operation, exc):
+        super().__init__(operation, "unverified", ("database_error",), sqlstate=database_sqlstate(exc))
+
+
+@contextmanager
+def database_operation(operation):
+    from pg8000.dbapi import DatabaseError
+
+    try:
+        yield
+    except DatabaseError as exc:
+        failure = PublicationDatabaseError(operation, exc)
+    else:
+        return
+    raise failure from None
+
+
+def _execute(cursor, operation, sql, *params):
+    with database_operation(operation):
+        cursor.execute(sql, *params)
+
+
+def _execute_many(cursor, operation, sql, params):
+    with database_operation(operation):
+        cursor.executemany(sql, params)
 
 
 def canonical_json(value) -> bytes:
@@ -150,8 +185,13 @@ def _catalog_rows(cursor, sql, params=()):
     return [list(row) for row in cursor.fetchall()]
 
 
+def _query_rows(cursor, operation, sql, params=()):
+    with database_operation(operation):
+        return _catalog_rows(cursor, sql, params)
+
+
 def vector_extension(cursor):
-    rows = _catalog_rows(cursor, """
+    rows = _query_rows(cursor, "inspect_vector_extension", """
         SELECT n.nspname, e.extversion
         FROM pg_catalog.pg_extension e
         JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
@@ -164,7 +204,7 @@ def vector_extension(cursor):
 
 def inspect_ddl_hooks(cursor):
     """Fingerprint currently visible hooks and reject unsafe publication sessions."""
-    settings = _catalog_rows(cursor, """
+    settings = _query_rows(cursor, "inspect_ddl_hook_settings", """
         SELECT pg_catalog.current_setting('session_replication_role'),
                pg_catalog.current_setting('event_triggers', true),
                pg_catalog.has_table_privilege(current_user, 'pg_catalog.pg_event_trigger', 'SELECT')
@@ -174,7 +214,7 @@ def inspect_ddl_hooks(cursor):
         or settings[0][1] not in (None, "on") or settings[0][2] is not True
     ):
         raise PublicationError("Cannot establish DDL event-trigger visibility or session policy")
-    hooks = _catalog_rows(cursor, """
+    hooks = _query_rows(cursor, "inspect_ddl_hook_inventory", """
         SELECT e.oid, e.evtname, e.evtevent, e.evtowner, e.evtfoid, e.evtenabled,
                e.evttags, pg_catalog.pg_get_userbyid(e.evtowner), n.nspname,
                p.proname, pg_catalog.pg_get_userbyid(p.proowner), l.lanname,
@@ -253,19 +293,20 @@ def _state(kind, vector, relations, evidence, *, documents=(), chunks=(), confli
     }
 
 
-def inspect_destination(cursor, publication, *, lock_existing=False):
+def inspect_destination(cursor, publication, *, lock_existing=False, allow_reader=False):
     schema = publication.schema
     vector = vector_extension(cursor)
-    namespaces = _catalog_rows(cursor, """
+    namespaces = _query_rows(cursor, "inspect_destination_schema", """
         SELECT n.oid, n.nspowner, n.nspowner = (
-            SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user
+            SELECT oid FROM pg_catalog.pg_roles
+            WHERE rolname = CASE WHEN %s::boolean THEN 'eih_publisher' ELSE current_user::text END
         ), NOT EXISTS (
             SELECT FROM pg_catalog.aclexplode(
                 coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
             ) a WHERE a.grantee <> n.nspowner
         )
         FROM pg_catalog.pg_namespace n WHERE n.nspname = %s
-    """, (schema,))
+    """, (allow_reader, schema))
     if not namespaces:
         return _state("absent", vector, [], ["absent", vector])
 
@@ -276,7 +317,11 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
     catalog_conflicts = []
     if not owned:
         catalog_conflicts.append("namespace_owner_mismatch")
-    if not owner_only:
+    reader_acl = _reader_acl_safe(cursor, namespace_oid, owner) if allow_reader else False
+    evidence.append(["isolated_reader_acl", reader_acl])
+    if allow_reader and not reader_acl:
+        catalog_conflicts.append("isolated_reader_acl_mismatch")
+    if not owner_only and not reader_acl:
         catalog_conflicts.append("namespace_acl_not_owner_only")
     relation_set_matches = (
         relations == list(RELATIONS)
@@ -290,7 +335,7 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
         catalog_conflicts.append("relation_owner_mismatch")
     if any(not row[5] for row in catalog):
         catalog_conflicts.append("relation_properties_unsafe")
-    if any(not row[6] for row in catalog):
+    if any(not row[6] for row in catalog) and not reader_acl:
         catalog_conflicts.append("relation_acl_not_owner_only")
     if any(not row[7] for row in catalog):
         catalog_conflicts.append("index_not_valid_or_ready")
@@ -300,9 +345,9 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
         return _state("conflict", vector, relations, evidence, conflicts=catalog_conflicts)
     if lock_existing:
         names = ", ".join(f"ONLY {schema}.{name}" for name in RELATIONS)
-        cursor.execute(f"LOCK TABLE {names} IN SHARE MODE")
+        _execute(cursor, "lock_existing_relations", f"LOCK TABLE {names} IN SHARE MODE")
         # Lock acquisition may have waited for another transaction; verify again.
-        return inspect_destination(cursor, publication)
+        return inspect_destination(cursor, publication, allow_reader=allow_reader)
 
     layout = _relation_layout(cursor, namespace_oid)
     evidence.append(layout)
@@ -317,12 +362,13 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
     evidence.append(constraints)
     if not _valid_constraints(constraints, schema):
         return _state("conflict", vector, relations, evidence, conflicts=("constraint_set_mismatch",))
-    exposed_roles = _unexpected_effective_roles(cursor, namespace_oid, owner)
+    exposed_roles = (_unexpected_effective_roles(cursor, namespace_oid, owner, allow_reader=True)
+                     if allow_reader else _unexpected_effective_roles(cursor, namespace_oid, owner))
     evidence.append(exposed_roles)
     if exposed_roles:
         return _state("conflict", vector, relations, evidence, conflicts=("unauthorized_effective_object_access",))
 
-    metadata = _catalog_rows(cursor, f"""
+    metadata = _query_rows(cursor, "inspect_publication_metadata", f"""
         SELECT format_version, publication_sha256, corpus_sha256, recipe_sha256,
                document_count, chunk_count, required_sources, documents_sha256, chunks_sha256
         FROM {schema}.metadata ORDER BY singleton LIMIT 2
@@ -334,7 +380,7 @@ def inspect_destination(cursor, publication, *, lock_existing=False):
         return _state("conflict", vector, relations, evidence, conflicts=("publication_metadata_identity_mismatch",))
 
     membership = publication.membership
-    documents = sorted(_catalog_rows(cursor, f"""
+    documents = sorted(_query_rows(cursor, "inspect_document_membership", f"""
         SELECT source_path, repo, doc_type FROM {schema}.documents
         ORDER BY source_path COLLATE "C" LIMIT %s
     """, (len(membership.documents) + 1,)))
@@ -378,7 +424,7 @@ def _valid_stored_vector(row):
 
 
 def _constraints(cursor, namespace_oid):
-    return _catalog_rows(cursor, """
+    return _query_rows(cursor, "inspect_constraints", """
         SELECT rel.relname, con.contype, con.conkey::text, ref_ns.nspname, ref.relname,
                con.confkey::text,
                con.convalidated
@@ -397,7 +443,7 @@ def _constraints(cursor, namespace_oid):
         JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
         LEFT JOIN pg_catalog.pg_class ref ON ref.oid = con.confrelid
         LEFT JOIN pg_catalog.pg_namespace ref_ns ON ref_ns.oid = ref.relnamespace
-        WHERE rel.relnamespace = %s ORDER BY rel.relname COLLATE "C", con.contype, con.oid
+        WHERE rel.relnamespace = %s::oid ORDER BY rel.relname COLLATE "C", con.contype, con.oid
     """, (namespace_oid,))
 
 
@@ -430,7 +476,7 @@ def _valid_constraints(rows, schema):
 
 def require_strict_role_capabilities(cursor):
     """Reject disallowed owner or broad role access even when no schema exists."""
-    rows = _catalog_rows(cursor, """
+    rows = _query_rows(cursor, "inspect_role_capabilities", """
         WITH capability_flags AS (
             SELECT (
                        pg_catalog.pg_has_role(r.oid, o.oid, 'USAGE')
@@ -472,19 +518,66 @@ def require_strict_role_capabilities(cursor):
     return True
 
 
-def _unexpected_effective_roles(cursor, namespace_oid, owner):
+def _reader_acl_safe(cursor, namespace_oid, owner):
+    rows = _query_rows(cursor, "inspect_reader_acl", """
+        SELECT r.oid, pg_catalog.has_schema_privilege(r.oid, %s::oid, 'USAGE'),
+               pg_catalog.has_schema_privilege(r.oid, %s::oid, 'CREATE'),
+               NOT EXISTS (
+                   SELECT FROM pg_catalog.aclexplode(
+                       coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
+                   ) a WHERE a.grantee <> n.nspowner
+                     AND NOT (a.grantee = r.oid AND a.privilege_type = 'USAGE'
+                              AND NOT a.is_grantable)
+               ),
+               (SELECT count(*) FROM pg_catalog.pg_class c
+                WHERE c.relnamespace = %s::oid AND c.relkind = 'r'
+                  AND pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT')),
+               (SELECT count(*) FROM pg_catalog.pg_class c
+                WHERE c.relnamespace = %s::oid AND c.relkind = 'r'
+                  AND EXISTS (SELECT FROM pg_catalog.aclexplode(
+                      coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) a
+                      WHERE a.grantee <> c.relowner
+                        AND NOT (a.grantee = r.oid AND a.privilege_type = 'SELECT'
+                                 AND NOT a.is_grantable)))
+        FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_namespace n
+        WHERE r.rolname = 'eih_reader' AND n.oid = %s::oid
+    """, (namespace_oid, namespace_oid, namespace_oid, namespace_oid, namespace_oid))
+    if len(rows) != 1 or len(rows[0]) != 6:
+        return False
+    reader_oid, usage, create, schema_acl, table_select_count, table_acl_conflicts = rows[0]
+    relation_count = _query_rows(cursor, "count_reader_acl_relations", """
+        SELECT count(*) FROM pg_catalog.pg_class
+        WHERE relnamespace = %s::oid AND relkind = 'r'
+    """, (namespace_oid,))
+    return bool(
+        type(reader_oid) is int and usage is True and create is False
+        and schema_acl is True and type(table_select_count) is int and table_select_count == 4
+        and type(table_acl_conflicts) is int and table_acl_conflicts == 0
+        and len(relation_count) == 1 and len(relation_count[0]) == 1
+        and type(relation_count[0][0]) is int and relation_count[0][0] == len(RELATIONS)
+    )
+
+
+def _unexpected_effective_roles(cursor, namespace_oid, owner, *, allow_reader=False):
     # Include NOLOGIN application/group roles. The built-in broad-access roles
     # themselves are capabilities; a non-owner principal who can assume one
     # is rejected even when their current session does not inherit it.
-    return _catalog_rows(cursor, """
+    return _query_rows(cursor, "inspect_effective_roles", """
         SELECT r.oid
         FROM pg_catalog.pg_roles r
-        WHERE NOT r.rolsuper AND r.oid <> %s
+        WHERE NOT r.rolsuper AND r.oid <> %s::oid
+          AND (%s::boolean IS FALSE OR r.rolname <> 'eih_reader')
           AND NOT (r.oid < 16384 AND NOT r.rolcanlogin
                    AND r.rolname IN ('pg_read_all_data', 'pg_write_all_data'))
           AND (
               pg_catalog.pg_has_role(r.oid, %s::oid, 'USAGE')
               OR pg_catalog.pg_has_role(r.oid, %s::oid, 'SET')
+              OR (%s::boolean AND (
+                  pg_catalog.pg_has_role(r.oid, (SELECT oid FROM pg_catalog.pg_roles
+                                                 WHERE rolname = 'eih_reader'), 'USAGE')
+                  OR pg_catalog.pg_has_role(r.oid, (SELECT oid FROM pg_catalog.pg_roles
+                                                    WHERE rolname = 'eih_reader'), 'SET')
+              ))
               OR EXISTS (
                   SELECT FROM pg_catalog.pg_roles b
                   WHERE b.rolname IN ('pg_read_all_data', 'pg_write_all_data')
@@ -494,7 +587,7 @@ def _unexpected_effective_roles(cursor, namespace_oid, owner):
               OR pg_catalog.has_schema_privilege(r.oid, %s::oid, 'USAGE,CREATE')
               OR EXISTS (
                   SELECT FROM pg_catalog.pg_class c
-                  WHERE c.relnamespace = %s AND c.relkind = 'r'
+                  WHERE c.relnamespace = %s::oid AND c.relkind = 'r'
                     AND (
                         pg_catalog.has_table_privilege(
                             r.oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
@@ -506,12 +599,12 @@ def _unexpected_effective_roles(cursor, namespace_oid, owner):
               )
           )
         ORDER BY r.oid
-    """, (owner, owner, owner, namespace_oid, namespace_oid))
+    """, (owner, allow_reader, owner, owner, allow_reader, namespace_oid, namespace_oid))
 
 
 def _relation_catalog(cursor, namespace_oid, owner):
-    return _catalog_rows(cursor, """
-        SELECT c.relname, c.relkind, c.oid, c.relfilenode, c.relowner = %s,
+    return _query_rows(cursor, "inspect_relation_catalog", """
+        SELECT c.relname, c.relkind, c.oid, c.relfilenode, c.relowner = %s::oid,
                c.relpersistence = 'p' AND NOT c.relispartition AND NOT c.relrowsecurity
                    AND NOT c.relhasrules AND NOT c.relhassubclass
                    AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i
@@ -527,7 +620,7 @@ def _relation_catalog(cursor, namespace_oid, owner):
         FROM pg_catalog.pg_class c
         LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid
         LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
-        WHERE c.relnamespace = %s ORDER BY c.relname COLLATE "C"
+        WHERE c.relnamespace = %s::oid ORDER BY c.relname COLLATE "C"
     """, (owner, namespace_oid))
 
 
@@ -551,7 +644,7 @@ def _safe_indexes(catalog):
 
 
 def _relation_layout(cursor, namespace_oid):
-    return _catalog_rows(cursor, """
+    return _query_rows(cursor, "inspect_relation_layout", """
         SELECT c.relname, a.attname, n.nspname, t.typname, a.atttypmod,
                a.attnotnull, a.attgenerated,
                NOT EXISTS (SELECT FROM pg_catalog.aclexplode(a.attacl) x
@@ -559,7 +652,7 @@ def _relation_layout(cursor, namespace_oid):
         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
         JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
         JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-        WHERE c.relnamespace = %s AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+        WHERE c.relnamespace = %s::oid AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
         ORDER BY c.relname COLLATE "C", a.attnum
     """, (namespace_oid,))
 
@@ -601,7 +694,8 @@ def _read_chunks(cursor, schema, relation, vector_schema, count):
         f"{name} IS NOT DISTINCT FROM ({_fts_expression(dictionary)})"
         for name, dictionary in (("fts", "english"), ("fts_simple", "simple"))
     )
-    rows = _catalog_rows(cursor, f"""
+    operation = "inspect_active_chunks" if relation == "chunks" else "inspect_backup_chunks"
+    rows = _query_rows(cursor, operation, f"""
         SELECT {fields}, pg_catalog.encode(pg_catalog.sha256(
             pg_catalog.convert_to(text, 'UTF8')), 'hex'),
             "{vector_schema}".vector_dims(embedding),
@@ -617,8 +711,10 @@ def _read_chunks(cursor, schema, relation, vector_schema, count):
 
 def acquire_publication_lock(cursor, publication):
     key = int.from_bytes(bytes.fromhex(publication.publication_sha256[:16]), "big", signed=True)
-    cursor.execute("SELECT pg_catalog.pg_try_advisory_xact_lock(%s::bigint)", (key,))
-    if list(cursor.fetchone() or ()) != [True]:
+    with database_operation("acquire_publication_lock"):
+        cursor.execute("SELECT pg_catalog.pg_try_advisory_xact_lock(%s::bigint)", (key,))
+        row = cursor.fetchone()
+    if not isinstance(row, (list, tuple)) or len(row) != 1 or row[0] is not True:
         raise PublicationError("Another publication holds the benchmark lock")
 
 
@@ -629,15 +725,15 @@ def verify_expected_embeddings(cursor, publication, prepared, vector_schema):
             raise PublicationError("Persisted embeddings differ from independently prepared vectors")
 
 
-def publish_absent(cursor, publication, prepared, vector_schema, *, ddl_hooks):
+def publish_absent(cursor, publication, prepared, vector_schema, *, ddl_hooks, allow_reader=False):
     schema = publication.schema
     if not _IDENTIFIER.fullmatch(vector_schema):
         raise PublicationError("Invalid vector extension namespace")
     vector = f'"{vector_schema}".vector'
     require_safe_ddl_hooks(cursor, ddl_hooks)
-    cursor.execute(f"CREATE SCHEMA {schema}")
-    cursor.execute(f"REVOKE ALL ON SCHEMA {schema} FROM PUBLIC")
-    cursor.execute(f"""
+    _execute(cursor, "create_schema", f"CREATE SCHEMA {schema}")
+    _execute(cursor, "revoke_public_schema_access", f"REVOKE ALL ON SCHEMA {schema} FROM PUBLIC")
+    _execute(cursor, "create_documents", f"""
         CREATE TABLE {schema}.documents (
             source_path text PRIMARY KEY, repo text NOT NULL, doc_type text NOT NULL
         )
@@ -652,9 +748,9 @@ def publish_absent(cursor, publication, prepared, vector_schema, *, ddl_hooks):
         f"{name} tsvector GENERATED ALWAYS AS ({_fts_expression(dictionary)}) STORED"
         for name, dictionary in (("fts", "english"), ("fts_simple", "simple"))
     )
-    cursor.execute(f"CREATE TABLE {schema}.chunks ({chunk_definition}, {fts})")
-    cursor.execute(f"CREATE TABLE {schema}.chunks_backup ({chunk_definition}, {fts})")
-    cursor.execute(f"""
+    _execute(cursor, "create_chunks", f"CREATE TABLE {schema}.chunks ({chunk_definition}, {fts})")
+    _execute(cursor, "create_backup_chunks", f"CREATE TABLE {schema}.chunks_backup ({chunk_definition}, {fts})")
+    _execute(cursor, "create_metadata", f"""
         CREATE TABLE {schema}.metadata (
             singleton boolean PRIMARY KEY CHECK (singleton), format_version integer NOT NULL,
             publication_sha256 text NOT NULL, corpus_sha256 text NOT NULL, recipe_sha256 text NOT NULL,
@@ -662,23 +758,23 @@ def publish_absent(cursor, publication, prepared, vector_schema, *, ddl_hooks):
             documents_sha256 text NOT NULL, chunks_sha256 text NOT NULL
         )
     """)
-    cursor.execute(f"CREATE INDEX chunks_source_path_idx ON {schema}.chunks (source_path)")
-    cursor.execute(f"CREATE INDEX chunks_fts_gin ON {schema}.chunks USING gin (fts)")
-    cursor.execute(f"CREATE INDEX chunks_fts_simple_gin ON {schema}.chunks USING gin (fts_simple)")
+    _execute(cursor, "create_source_index", f"CREATE INDEX chunks_source_path_idx ON {schema}.chunks (source_path)")
+    _execute(cursor, "create_english_fts_index", f"CREATE INDEX chunks_fts_gin ON {schema}.chunks USING gin (fts)")
+    _execute(cursor, "create_simple_fts_index", f"CREATE INDEX chunks_fts_simple_gin ON {schema}.chunks USING gin (fts_simple)")
     tables = ", ".join(f"{schema}.{relation}" for relation in RELATIONS)
-    cursor.execute(f"REVOKE ALL ON TABLE {tables} FROM PUBLIC")
+    _execute(cursor, "revoke_public_table_access", f"REVOKE ALL ON TABLE {tables} FROM PUBLIC")
 
-    cursor.executemany(
+    _execute_many(cursor, "insert_documents",
         f"INSERT INTO {schema}.documents (source_path, repo, doc_type) VALUES (%s, %s, %s)",
         publication.membership.documents,
     )
     columns = ", ".join((*CHUNK_FIELDS, "text", "embedding"))
     placeholders = ", ".join(["%s"] * (len(CHUNK_FIELDS) + 1) + [f"%s::{vector}"])
-    cursor.executemany(
+    _execute_many(cursor, "insert_chunks",
         f"INSERT INTO {schema}.chunks ({columns}) VALUES ({placeholders})",
         [row[0] for row in prepared],
     )
-    cursor.execute(
+    _execute(cursor, "copy_backup_chunks",
         f"INSERT INTO {schema}.chunks_backup ({columns}) SELECT {columns} FROM {schema}.chunks"
     )
     active = _read_chunks(cursor, schema, "chunks", vector_schema, len(prepared))
@@ -687,7 +783,7 @@ def publish_absent(cursor, publication, prepared, vector_schema, *, ddl_hooks):
             "prepared_active_rows", "unverified", ("prepared_active_rows_mismatch",),
             expected_count=len(prepared), observed_count=len(active),
         )
-    cursor.execute(f"""
+    _execute(cursor, "insert_metadata", f"""
         INSERT INTO {schema}.metadata (
             singleton, format_version, publication_sha256, corpus_sha256, recipe_sha256,
             document_count, chunk_count, required_sources, documents_sha256, chunks_sha256
@@ -701,6 +797,17 @@ def publish_absent(cursor, publication, prepared, vector_schema, *, ddl_hooks):
             matched_documents=len(state["matching_documents"]),
             matched_chunks=len(state["matching_chunks"]),
         )
+    if allow_reader:
+        _execute(cursor, "grant_reader_schema_usage", f"GRANT USAGE ON SCHEMA {schema} TO eih_reader")
+        _execute(cursor, "grant_reader_table_select", f"GRANT SELECT ON TABLE {tables} TO eih_reader")
+        reader_state = inspect_destination(cursor, publication, allow_reader=True)
+        if reader_state["kind"] != "complete":
+            raise PublicationVerificationError(
+                "reader_grant_verification", reader_state["kind"],
+                reader_state["conflicts"] or ("reader_access_not_verified",),
+                matched_documents=len(reader_state["matching_documents"]),
+                matched_chunks=len(reader_state["matching_chunks"]),
+            )
 
 
 def _fts_expression(dictionary):

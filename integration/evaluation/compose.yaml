@@ -1,0 +1,43 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.2-pg16-bookworm@sha256:6d5c7b5aa3eb2098a2365f6d8cff723fded9e0e680757908b0b144b47f9c069c
+    platform: linux/amd64
+    pull_policy: never
+    container_name: ${EIH_EVAL_ID:?required}-db
+    hostname: ${EIH_EVAL_ID:?required}-db
+    command: ["postgres", "-c", "cluster_name=${EIH_EVAL_ID:?required}", "-c", "listen_addresses=*"]
+    environment:
+      POSTGRES_DB: eih_eval
+      POSTGRES_USER: eih_local_admin
+      POSTGRES_PASSWORD: ${EIH_EVAL_ADMIN_PASSWORD:?required}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - evaluation_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/10-evaluation.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U eih_local_admin -d eih_eval"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [evaluation]
+    security_opt: ["no-new-privileges:true"]
+  client:
+    image: python:3.10.22-slim-bookworm@sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8
+    platform: linux/amd64
+    pull_policy: never
+    container_name: ${EIH_EVAL_ID:?required}-client
+    hostname: ${EIH_EVAL_ID:?required}-client
+    entrypoint: ["/bin/sleep", "infinity"]
+    networks: [evaluation]
+    dns: [127.0.0.1]
+networks:
+  evaluation:
+    # Docker can omit port publication on an internal-only bridge.
+    # Keep a dedicated bridge and publish PostgreSQL only on host loopback.
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+volumes:
+  evaluation_data:
+    name: ${EIH_EVAL_ID:?required}-data

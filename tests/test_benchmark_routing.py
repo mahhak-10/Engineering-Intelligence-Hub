@@ -8,6 +8,7 @@ from backend import db, embedding_client, retrieval
 from evaluation import provision_staging_corpus as provisioning
 from evaluation import benchmark_routing as routing, diagnose_keyword, run_eval
 from evaluation.benchmark_corpus import benchmark_identity
+from evaluation.staging import StagingDatabaseTarget
 
 
 SCHEMA, PUBLICATION = benchmark_identity(routing.APPROVED_CORPUS, routing.APPROVED_RECIPE)
@@ -90,7 +91,10 @@ def verified(monkeypatch, route):
         schema=SCHEMA, publication_sha256=PUBLICATION, required_sources=28,
         membership=SimpleNamespace(documents=range(44), chunks=range(641)),
     )
-    target = object()
+    target = StagingDatabaseTarget(
+        "postgresql://postgres.synthetic@localhost:5432/postgres",
+        "localhost", "postgres.synthetic", 5432, "postgres", "session_pooler",
+    )
     prepared = object()
     monkeypatch.setattr(routing, "_require_database_integration", lambda: None)
     monkeypatch.setattr(routing, "_load_local", lambda _: SimpleNamespace(publication=publication))
@@ -139,6 +143,61 @@ def test_route_rejects_unapproved_names_and_digests(schema, digest):
     with pytest.raises(routing.BenchmarkRoutingError, match="not approved") as exc:
         routing.BenchmarkRoute(schema, digest)
     assert str(exc.value) == "Frozen benchmark schema or publication identity is not approved"
+
+
+def test_cli_explicitly_binds_isolated_reader_route():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    routing.add_benchmark_arguments(parser)
+    args = parser.parse_args([
+        "--frozen-benchmark", "--publication-sha256", PUBLICATION,
+        "--isolated-evaluation",
+    ])
+    route = routing.parse_benchmark_route(args)
+    assert route.isolated is True
+
+
+def test_isolated_retrieval_selects_reader_and_read_only_transaction(monkeypatch):
+    route = routing.BenchmarkRoute(SCHEMA, PUBLICATION, isolated=True)
+    publication = SimpleNamespace(
+        schema=SCHEMA, publication_sha256=PUBLICATION, required_sources=28,
+        membership=SimpleNamespace(documents=range(44), chunks=range(641)),
+    )
+    target = StagingDatabaseTarget(
+        "postgresql://eih_reader:synthetic@127.0.0.1:55432/eih_eval",
+        "127.0.0.1", "eih_reader", 55432, "eih_eval", "isolated_postgresql", "eih-eval-012345abcdef",
+    )
+    monkeypatch.setattr(routing, "_load_local", lambda _: SimpleNamespace(publication=publication))
+    monkeypatch.setattr(routing, "_prepare", lambda *_: object())
+    monkeypatch.setattr(routing, "_configured_target", lambda isolated, *, role: (
+        target if isolated and role == "eih_reader" else pytest.fail("reader role bypass")
+    ))
+    monkeypatch.setattr(routing, "inspect_destination", lambda *_args, **kwargs: (
+        {"kind": "complete", "vector_extension": ("extensions", "0.8.2")}
+        if kwargs.get("allow_reader") else pytest.fail("reader ACL policy was not verified")
+    ))
+    monkeypatch.setattr(routing, "verify_expected_embeddings", lambda *_: None)
+    captured = {}
+
+    class Cursor:
+        def execute(self, sql):
+            captured.setdefault("sql", []).append(sql)
+
+        def fetchone(self):
+            return ("repeatable read",)
+
+    def transaction(supplied_target, *, writable, action, required_role):
+        captured.update(target=supplied_target, writable=writable, role=required_role)
+        return action(Cursor())
+
+    monkeypatch.setattr(routing, "_transaction", transaction)
+    execution = routing.require_benchmark_execution(route)
+    assert execution._verified_operation(lambda _cursor, schema: schema) == "extensions"
+    assert captured["target"] is target
+    assert captured["writable"] is False
+    assert captured["role"] == "eih_reader"
+    assert captured["sql"] == ["SHOW transaction_isolation"]
 
 
 @pytest.mark.parametrize("schema", [None, "abl_abcdef01"])
@@ -276,7 +335,7 @@ def test_cli_live_benchmark_gate_precedes_output_database_and_model(runner, tmp_
     with pytest.raises(SystemExit) as exc:
         runner.main()
     assert exc.value.code == 2
-    assert "blocked pending verified publication preflight" in capsys.readouterr().err
+    assert "requires --isolated-evaluation" in capsys.readouterr().err
     assert not directory.exists()
 
 
