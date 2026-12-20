@@ -26,11 +26,11 @@ powershell.exe -NoProfile -File .\integration\evaluation\run_readonly_probes.ps1
 
 The script reviews all 18 planned variant memberships locally, then runs seven controls against the published corpus using only the retained encrypted reader credential and the verified instance identity. The controls vary top-k (3, 5, 8), vector source cap (unlimited, 1, 2), and retrieval mode at k=5. They use separate output directories keyed by instance and checkpoint. The guarded runner independently derives reference vectors for verification and never applies the publication again.
 
-The seven controls use the approved 641-chunk corpus. The [probe review](isolated_readonly_probes_2fc9e29.md) records which reports could be verified, the timeout and retry, and the separate variant workflow. Legacy cleanup remains disabled.
+The seven verified controls use the approved 641-chunk corpus. The [probe review](isolated_readonly_probes_2fc9e29.md) records the timeout and retry, and the [ablation review](isolated_variants_c1c7d18.md) compares the separately published variants. Legacy cleanup remains disabled.
 
 ## Zero-provider-cost answer review
 
-Run from the primary checkout using the approved Python runtime:
+Open `author.json` and `reviewer.json` in the existing `%LOCALAPPDATA%\EIH\isolated-evaluation\results\eb1d93446823cf34\manual-answer-review` folder. If regenerating the packets, run from the primary checkout using the approved Python runtime and supply a fresh output folder:
 
 ```powershell
 $env:PYTHON_DOTENV_DISABLED = '1'
@@ -47,4 +47,4 @@ No database or provider call is needed. Report these separately as human-assiste
 
 ## Release status
 
-The project has a reproducible local retrieval baseline. Remaining release evidence includes the answer review and the rechunked experiment results. For deployment, the README describes the local FastAPI and frontend setup and its current limits. Public multi-user deployment still requires authentication, per-user ownership and shared rate limiting. Pushes, tags and release publication require separate approval.
+The project has a reproducible local retrieval baseline, seven verified probes, and 13 verified ablation reports. Remaining release evidence includes five ablation reports and manual answer ratings. For deployment, the README describes the local FastAPI and frontend setup and its current limits. Public multi-user deployment still requires authentication, per-user ownership and shared rate limiting. Pushes, tags and release publication require separate approval.

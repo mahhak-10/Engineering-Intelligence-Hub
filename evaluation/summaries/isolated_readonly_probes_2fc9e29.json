@@ -315,8 +315,63 @@
         "top_k": 5,
         "source_cap": 1
       },
-      "status": "report_missing",
-      "validated_progress_count": 14
+      "status": "verified",
+      "validated_progress_count": 45,
+      "sha256": "2b29389c55fc02aa92e6a02c658b695cd37259ec39cc176e132790e97181ecca",
+      "native": {
+        "k": 5,
+        "hit_rate": 0.8485,
+        "mrr": 0.6763,
+        "source_recall": 0.7348,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q018"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "at_3": {
+        "k": 3,
+        "hit_rate": 0.7576,
+        "mrr": 0.6566,
+        "source_recall": 0.697,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 1574.402,
+        "p95": 1863.8628,
+        "mean": 1586.894
+      },
+      "q040_latency_ms": 1496.832
     },
     {
       "configuration": {
@@ -325,7 +380,79 @@
         "top_k": 5,
         "source_cap": 2
       },
-      "status": "report_missing"
+      "status": "verified",
+      "validated_progress_count": 45,
+      "sha256": "2b2848e503511cc30bac89a86ecc6fd0bce270ceef4f027a58dab58b1f5110ab",
+      "native": {
+        "k": 5,
+        "hit_rate": 0.6061,
+        "mrr": 0.4152,
+        "source_recall": 0.5202,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q004",
+          "q007",
+          "q008",
+          "q009",
+          "q013",
+          "q015",
+          "q017",
+          "q018",
+          "q019",
+          "q027",
+          "q030",
+          "q031",
+          "q032"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "at_3": {
+        "k": 3,
+        "hit_rate": 0.5152,
+        "mrr": 0.3939,
+        "source_recall": 0.4369,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q004",
+          "q007",
+          "q008",
+          "q009",
+          "q010",
+          "q011",
+          "q013",
+          "q015",
+          "q017",
+          "q018",
+          "q019",
+          "q027",
+          "q029",
+          "q030",
+          "q031",
+          "q032"
+        ]
+      },
+      "latency_ms": {
+        "p50": 865.069,
+        "p95": 991.6764,
+        "mean": 838.041
+      },
+      "q040_latency_ms": 950.954
     },
     {
       "configuration": {
@@ -334,7 +461,83 @@
         "top_k": 5,
         "source_cap": 2
       },
-      "status": "report_missing"
+      "status": "verified",
+      "validated_progress_count": 45,
+      "sha256": "2d90c82267548d3f9c20610214a9dce5ae7f428a7c1b2661340804c28c55bc11",
+      "native": {
+        "k": 5,
+        "hit_rate": 0.5758,
+        "mrr": 0.4258,
+        "source_recall": 0.5253,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q004",
+          "q007",
+          "q008",
+          "q009",
+          "q010",
+          "q011",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019",
+          "q027",
+          "q031",
+          "q032"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "at_3": {
+        "k": 3,
+        "hit_rate": 0.4242,
+        "mrr": 0.3939,
+        "source_recall": 0.3838,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q001",
+          "q004",
+          "q006",
+          "q007",
+          "q008",
+          "q009",
+          "q010",
+          "q011",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019",
+          "q027",
+          "q030",
+          "q031",
+          "q032",
+          "q033"
+        ]
+      },
+      "latency_ms": {
+        "p50": 1584.643,
+        "p95": 1841.671,
+        "mean": 1662.027
+      },
+      "q040_latency_ms": 1470.819
     }
   ]
 }

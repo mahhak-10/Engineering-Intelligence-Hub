@@ -68,7 +68,7 @@ Run the offline backend unit suite with `.\scripts\test.ps1` (or `.\.venv310\Scr
 
 ## Answer evaluation
 
-The [verified isolated retrieval baseline](evaluation/summaries/isolated_baseline_2fc9e29.md) favors vector retrieval (87.88% Hit@10, 0.6697 MRR). The guide includes a zero-provider-cost answer review using the saved vector results and a reader-only experiment command. Answer quality and rechunked variants are still pending.
+The [verified isolated baseline](evaluation/summaries/isolated_baseline_2fc9e29.md) reached 87.88% Hit@10 with vector retrieval and a two-chunk source cap. The [seven probes](evaluation/summaries/isolated_readonly_probes_2fc9e29.md) found that a one-chunk cap improves coverage at k=5. Among the [saved rechunked reports](evaluation/summaries/isolated_variants_c1c7d18.md), vector at k=5 with 500-token chunks, 50-token overlap, headers on and cap 1 matched the baseline hit rate. All 18 variant schemas passed reader verification. Five evaluation reports and manual answer ratings are still outstanding.
 
 Answer evaluation uses the verified isolated frozen benchmark. Run a budget preview with `python -m evaluation.run_answer_eval --budget-preview --isolated-evaluation --frozen-benchmark --publication-sha256 <digest> --output-dir <fresh-external-folder>`. Review its approval digest before configuring a dedicated `EIH_ANSWER_API_KEY` and running the same command with `--approve-run-sha256 <digest>` in place of `--budget-preview`. Results and the 15-row human review CSV are saved in that folder. A human must fill all four rating fields (`pass`/`fail`) before `python -m evaluation.score_human_review` can calculate judge-human agreement.
 

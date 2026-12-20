@@ -1,0 +1,1217 @@
+{
+  "plan_sha256": "88fee2006505630b3eddaff0516b6b8de2f96c2773261beb5436576ae5fe4c48",
+  "publication_receipt_sha256": "25bf6bf84417937539616e6094033f3f96bb1c949173f573f5253b8ef5ac8155",
+  "publication": {
+    "status": "published",
+    "created": [
+      "abl_07c2495d",
+      "abl_3d04ae1e",
+      "abl_3ed17af9",
+      "abl_41816948",
+      "abl_41997e37",
+      "abl_455d23d5",
+      "abl_47304bd2",
+      "abl_74cc63fa",
+      "abl_94e4024e",
+      "abl_9ab09981",
+      "abl_9c261573",
+      "abl_a4f05829",
+      "abl_a96bd856",
+      "abl_bdfe0401",
+      "abl_c35c6089",
+      "abl_d20b5a62",
+      "abl_de7b909d",
+      "abl_e76ca897"
+    ],
+    "plan_sha256": "88fee2006505630b3eddaff0516b6b8de2f96c2773261beb5436576ae5fe4c48",
+    "instance_id": "eih-eval-04cc3afff6df",
+    "independently_verified": 18
+  },
+  "baseline_report_sha256": "9b7e424473f33f74cb091278a6993780eed68a20ba43c13c9d3d2d23d993dadf",
+  "controls": [
+    {
+      "configuration": {
+        "mode": "vector",
+        "top_k": 10,
+        "source_cap": 2
+      },
+      "metrics": {
+        "k": 10,
+        "hit_rate": 0.8788,
+        "mrr": 0.6697,
+        "source_recall": 0.7727,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q014",
+          "q018"
+        ]
+      }
+    },
+    {
+      "configuration": {
+        "label": "baseline_topk_3",
+        "mode": "vector",
+        "top_k": 3,
+        "source_cap": 2
+      },
+      "metrics": {
+        "k": 3,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.697,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      }
+    },
+    {
+      "configuration": {
+        "label": "baseline_topk_5",
+        "mode": "vector",
+        "top_k": 5,
+        "source_cap": 2
+      },
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      }
+    },
+    {
+      "configuration": {
+        "label": "baseline_topk_8",
+        "mode": "vector",
+        "top_k": 8,
+        "source_cap": 2
+      },
+      "metrics": {
+        "k": 8,
+        "hit_rate": 0.8788,
+        "mrr": 0.6697,
+        "source_recall": 0.7449,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q014",
+          "q018"
+        ]
+      }
+    },
+    {
+      "configuration": {
+        "label": "baseline_sourcecap_none",
+        "mode": "vector",
+        "top_k": 5,
+        "source_cap": 0
+      },
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.697,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      }
+    },
+    {
+      "configuration": {
+        "label": "baseline_sourcecap_1",
+        "mode": "vector",
+        "top_k": 5,
+        "source_cap": 1
+      },
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.8485,
+        "mrr": 0.6763,
+        "source_recall": 0.7348,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q018"
+        ]
+      }
+    },
+    {
+      "configuration": {
+        "label": "baseline_keyword_topk_5",
+        "mode": "keyword",
+        "top_k": 5,
+        "source_cap": 2
+      },
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.6061,
+        "mrr": 0.4152,
+        "source_recall": 0.5202,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q004",
+          "q007",
+          "q008",
+          "q009",
+          "q013",
+          "q015",
+          "q017",
+          "q018",
+          "q019",
+          "q027",
+          "q030",
+          "q031",
+          "q032"
+        ]
+      }
+    },
+    {
+      "configuration": {
+        "label": "baseline_hybrid_topk_5",
+        "mode": "hybrid",
+        "top_k": 5,
+        "source_cap": 2
+      },
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.5758,
+        "mrr": 0.4258,
+        "source_recall": 0.5253,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q004",
+          "q007",
+          "q008",
+          "q009",
+          "q010",
+          "q011",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019",
+          "q027",
+          "q031",
+          "q032"
+        ]
+      }
+    }
+  ],
+  "reports": [
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "chunk_size_300",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 300,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "9c261573eb55b2af2538c8451eb63e917794053d6159a0137d719a83132a8fbd",
+        "schema": "abl_9c261573",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 483,
+          "membership_sha256": "dda32c5290a93fa8f55c213b6e905219569f2d07307b304d985e9c50c036e36f",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "15eabc8f75f833fc116d8718c5c69a94d0cbde4d6f296132c9b0b3c349e43acf"
+      },
+      "report_sha256": "b605458e48de1c21a61a6df558274301aabb796e3ce71cca11e2126e260bc53d",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6894,
+        "source_recall": 0.697,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 1018.395,
+        "p95": 2167.6954,
+        "mean": 1315.171
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "chunk_size_500",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "74cc63fa28c07f2389e89ec33779bb372d02a5d7970326e40105866384a60100",
+        "schema": "abl_74cc63fa",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "0715588dbe317ccd91a874b19971db986a2103b96382da154d2454516caa6729"
+      },
+      "report_sha256": "deefe5caf01317bb3ea358cb5ed43a21379fe62c478088994ad76720306a907c",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7879,
+        "mrr": 0.6364,
+        "source_recall": 0.6742,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 600.616,
+        "p95": 818.4088,
+        "mean": 634.733
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "chunk_size_800",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 800,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "9ab099819fa9e156eec9e19683223027b28aee7c78b62db70d88d0e47bdb9599",
+        "schema": "abl_9ab09981",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 172,
+          "membership_sha256": "ddac788c483af8680a294501b8d4320f071937504d1d9eb50d0dbff2b10250e2",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "be04e59914da093e650166abc89d0ec8ddd3153d8af35c9b9a1e37b0e637fe70"
+      },
+      "report_sha256": "41737ce42293c3d1fc3e0dd7db80ea79d5348c92681296d718196fabeb49b4a9",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6753,
+        "source_recall": 0.6641,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q005",
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q017",
+          "q018",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 552.458,
+        "p95": 737.778,
+        "mean": 575.264
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "overlap_0",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 0,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "455d23d5426bc71ab3e9f96c412258b04df6f3f505bbc76c6f84ad8127080e51",
+        "schema": "abl_455d23d5",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 249,
+          "membership_sha256": "7a70ae7f083691d23ba09b82d34d8b04193aa7e594e11c1e5ae5bf853cd61e56",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "3e98d8d53837f5735c12455902ed881421fa1b43683d3a16dd950d4c79c04c11"
+      },
+      "report_sha256": "5ea69fa3e54c43dda8f8f578c152921d6366f4a85335d26b164cff222d1997b3",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.8182,
+        "mrr": 0.6904,
+        "source_recall": 0.7247,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q017",
+          "q018"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 534.319,
+        "p95": 646.484,
+        "mean": 549.752
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "overlap_50",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "07c2495d1a878c05bb9ea8bc567a288278f3798f6b88425174d96e95dd1b2155",
+        "schema": "abl_07c2495d",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "0d8d5af4b3b0b69c5aff152f1b12930ba053912493ffe0e2aef3850b3328211c"
+      },
+      "report_sha256": "b9432c564e99db4890913a16babca588036c5ff20cf7e3e2118a83e2162db526",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7879,
+        "mrr": 0.6364,
+        "source_recall": 0.6742,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 601.226,
+        "p95": 805.0626,
+        "mean": 627.16
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "overlap_100",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 100,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "3ed17af96181509a622402621d38f0a08183f46bda50b55632bf3c79527f5c34",
+        "schema": "abl_3ed17af9",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 305,
+          "membership_sha256": "8ed96e5f10b8d1d3c73e9a795e33743f1e7ed0f398a404d548f5dfcaac229fd9",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "263a5da982fcf37f4e1c30f3d75acee26d0c2de7b3e5a82cb8263aa3c4714899"
+      },
+      "report_sha256": "aab8ee2bac7ac540b3c36a3c8e228e09453a575b57c5fc74ea0d945fd58095bb",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6187,
+        "source_recall": 0.6818,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 648.541,
+        "p95": 770.5906,
+        "mean": 657.608
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "header_on",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "a4f058299fa24f0a5bccd7a507c9498913eed3f30820c2415b0d5d77477b98d1",
+        "schema": "abl_a4f05829",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "7052a7560ede66b94159e40a8190cacc749f9b83e31c18b738af69ada460763c"
+      },
+      "report_sha256": "c8f7bd031e095d50091bde0e2ee096ba1e80e68c7b8ac38778d93c0a81aa9209",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7879,
+        "mrr": 0.6364,
+        "source_recall": 0.6742,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 597.993,
+        "p95": 729.6628,
+        "mean": 612.678
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "header_off",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": false,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "a96bd85612544dad08f3112eae47fe283eed3471ae7c35b2f70ceeefd992a826",
+        "schema": "abl_a96bd856",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 271,
+          "membership_sha256": "515c0a23943964cb0e8631a150a11a47b394cfc6b5e2b0e07738b6c227996b3d",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "2ff89ed8bb3881ee8c9c3493f1f613bba91a6b7401efb077e5307ae323d8db3b"
+      },
+      "report_sha256": "7c40cfcbae763e0905f7474c624d3276fea29b4b7e850deb195907e452ec02dc",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.6364,
+        "mrr": 0.5056,
+        "source_recall": 0.5808,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q008",
+          "q009",
+          "q010",
+          "q011",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 573.487,
+        "p95": 702.7004,
+        "mean": 595.7
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "topk_3",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 3,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "c35c608996fc94e7ae9d60027a1aed48a5a82d35fa3a001c75199145447d2392",
+        "schema": "abl_c35c6089",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "43e77ea29611b7cb01d9cd254bbe4aaecb9a0014e08e54e756c1af578ecffd4b"
+      },
+      "report_sha256": "01e8e761827dfad5a943cdeaf10d8f25589d1408c5ee8ca0fffd7f089f979e0a",
+      "question_count": 45,
+      "metrics": {
+        "k": 3,
+        "hit_rate": 0.6667,
+        "mrr": 0.6061,
+        "source_recall": 0.6263,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q010",
+          "q011",
+          "q013",
+          "q014",
+          "q015",
+          "q016",
+          "q017",
+          "q018",
+          "q019",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 3,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.697,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 591.181,
+        "p95": 772.0796,
+        "mean": 606.703
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "topk_5",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "94e4024e6357397e65cec715ef511443cfb9269f5b1006a41023b1f555322db5",
+        "schema": "abl_94e4024e",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "7a33ece838202ae8bd327931e5394b6816a0a413ad21994cb12db06c667f7dd1"
+      },
+      "report_sha256": "ff25e7a0e0b046e97179afabcc9a3fcbf3eff003c053004dc244d73c54c97036",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7879,
+        "mrr": 0.6364,
+        "source_recall": 0.6742,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 598.63,
+        "p95": 812.0796,
+        "mean": 625.623
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "topk_8",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 8,
+          "per_source_cap": 2
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "47304bd2222813842d085d7cfc62dd7c348803bf07373ddf501223ae7f9862dc",
+        "schema": "abl_47304bd2",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "da186b9fed061a7a6c95dc39b94718185849aa0f1307770e4a968a71187a2eb9"
+      },
+      "report_sha256": "653d2be2f32200eadf014c89df29a5e6cf60a10b0aa8310a13dbec0ecea1f577",
+      "question_count": 45,
+      "metrics": {
+        "k": 8,
+        "hit_rate": 0.8788,
+        "mrr": 0.6515,
+        "source_recall": 0.7702,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 8,
+        "hit_rate": 0.8788,
+        "mrr": 0.6697,
+        "source_recall": 0.7449,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q014",
+          "q018"
+        ]
+      },
+      "latency_ms": {
+        "p50": 580.168,
+        "p95": 782.5016,
+        "mean": 610.553
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "sourcecap_none",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": null
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "d20b5a62353ca98060edad4cfdf0c4cd77d334f065bb9b90b62a4491472ffdcb",
+        "schema": "abl_d20b5a62",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "83aaf2b2a123e36470aa24a854ecf1ea4812f68d9191642c2b4ce898797cbaed"
+      },
+      "report_sha256": "57a62a4b6082fa4479d5eb1bb57a091489462f7cff59e7650d31cecd36516246",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.7879,
+        "mrr": 0.6333,
+        "source_recall": 0.6742,
+        "all_expected_sources_count": 0,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q027"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 600.489,
+        "p95": 801.6364,
+        "mean": 637.98
+      }
+    },
+    {
+      "variant": {
+        "format_version": 1,
+        "baseline": {
+          "schema": "bench_89a0b6dee9d09b81",
+          "publication_sha256": "89a0b6dee9d09b81db43bbe11e345f171217d05509d9e46fb449f1ff50fb2411",
+          "corpus_sha256": "0d6df007f6965a0ef528194d74b73a3ae739882769992d6d78418d04f6c97a18",
+          "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+          "retrieval_mode": null
+        },
+        "label": "sourcecap_1",
+        "mode": "vector",
+        "hybrid_keyword_mode": null,
+        "retrieval": {
+          "top_k": 5,
+          "per_source_cap": 1
+        },
+        "chunking_recipe": {
+          "chunk_size": 500,
+          "overlap": 50,
+          "header_prefix": true,
+          "builder_git_commit": "c1c7d1801550dd50cf503a0b05755926336209df"
+        },
+        "embedding_recipe_sha256": "1c6bda050d5b0a9bfb862b35dac78b831300ed2fd322e1b673d2695552300d34",
+        "variant_sha256": "3d04ae1e4ba646837bd95d1fcc7e1b8fa51711e6b1a2532cdc6d3bc298999120",
+        "schema": "abl_3d04ae1e",
+        "content": {
+          "document_count": 44,
+          "chunk_count": 277,
+          "membership_sha256": "424dc6f75a97ef38f910a8747dd90b3cb1bc6b18b83297c94e93e60b4001be25",
+          "chunk_tokenizer_sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+        },
+        "content_review_sha256": "dd2c3d424d7fd73bda2a191c70cb5f685bdd7b3ff2b83544902864481cac0303"
+      },
+      "report_sha256": "a0cbb589c43f32f4c81c8b0fb7d01a29a3b37409aa5cff84f4831d31c69281cd",
+      "question_count": 45,
+      "metrics": {
+        "k": 5,
+        "hit_rate": 0.8788,
+        "mrr": 0.6717,
+        "source_recall": 0.7601,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014"
+        ]
+      },
+      "baseline_at_same_depth": {
+        "k": 5,
+        "hit_rate": 0.7576,
+        "mrr": 0.6515,
+        "source_recall": 0.7071,
+        "all_expected_sources_count": 1,
+        "misses": [
+          "q007",
+          "q010",
+          "q013",
+          "q014",
+          "q015",
+          "q017",
+          "q018",
+          "q019"
+        ]
+      },
+      "latency_ms": {
+        "p50": 673.463,
+        "p95": 841.8262,
+        "mean": 684.02
+      }
+    }
+  ],
+  "missing_reports": [
+    "sourcecap_2",
+    "vector_500_no_header",
+    "keyword_only",
+    "hybrid",
+    "hybrid_header"
+  ]
+}

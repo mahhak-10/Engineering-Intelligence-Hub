@@ -4,6 +4,7 @@ param(
     [string]$PythonPath = 'C:\Projects\engineering-intelligence-hub\.venv310\Scripts\python.exe',
     [string]$ApprovedPlanPath,
     [string]$ApprovePlanSha256,
+    [switch]$Resumable,
     [ValidatePattern('^eih-eval-[0-9a-f]{12}$')][string]$ResumeInstanceId,
     [switch]$ValidateBeforePlan,
     [switch]$StopBaselineForPlan
@@ -17,6 +18,7 @@ $resume = $PSBoundParameters.ContainsKey('ResumeInstanceId')
 if ($apply -and (-not $ApprovedPlanPath -or $ApprovePlanSha256 -cnotmatch '^[0-9a-f]{64}$')) {
     throw 'Supply the explicitly approved plan path and canonical SHA-256 together.'
 }
+if ($Resumable -and -not $apply) { throw 'Resumable execution requires explicit plan approval.' }
 if ($apply -and ($StopBaselineForPlan -or $ValidateBeforePlan)) {
     throw 'Disposable validation and the optional baseline stop belong to planning.'
 }
@@ -95,9 +97,17 @@ try {
         '--baseline-instance', $baseline.instance_id)
     if ($apply) {
         $plan = (Resolve-Path -LiteralPath $ApprovedPlanPath).Path
-        $output = Join-Path $variantDir ("results-" + $ApprovePlanSha256.Substring(0, 16) + '-' + [Guid]::NewGuid().ToString('N'))
-        & $PythonPath @common --plan $plan --approve-plan-sha256 $ApprovePlanSha256 --output $output
-        if ($LASTEXITCODE) { throw "Variant run failed. Retained output: $output. Inspect afresh before retrying." }
+        if ($Resumable) {
+            $output = Join-Path $variantDir "results-$ApprovePlanSha256"
+            $runner = Join-Path $PSScriptRoot 'resume_frozen_run.py'
+            & $PythonPath -B $runner --baseline-instance $baseline.instance_id --plan $plan --approve-plan-sha256 $ApprovePlanSha256 --output $output
+            if ($LASTEXITCODE) { throw "Variant run stopped. Retained output: $output. See the diagnostic above." }
+        }
+        else {
+            $output = Join-Path $variantDir ("results-" + $ApprovePlanSha256.Substring(0, 16) + '-' + [Guid]::NewGuid().ToString('N'))
+            & $PythonPath @common --plan $plan --approve-plan-sha256 $ApprovePlanSha256 --output $output
+            if ($LASTEXITCODE) { throw "Variant run failed. Retained output: $output. Inspect afresh before retrying." }
+        }
         Write-Output "Variant reports: $output"
     }
     else {
