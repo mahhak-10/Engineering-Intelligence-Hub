@@ -15,7 +15,8 @@ from evaluation.benchmark_publication import (
 )
 from evaluation.benchmark_reports import atomic_write
 from evaluation.benchmark_routing import (
-    APPROVED_CORPUS, APPROVED_RECIPE, BenchmarkRoute, benchmark_embedding_client, benchmark_query_embedding,
+    APPROVED_CORPUS, APPROVED_RECIPE, BenchmarkRoute, BenchmarkRoutingError, benchmark_embedding_client,
+    benchmark_query_embedding,
 )
 from evaluation.provenance import require_clean_tree
 from evaluation.provision_staging_corpus import _read_object, _require_plan_digest, _transaction
@@ -203,7 +204,7 @@ def evaluate_variants(root, output, plan, publications, prepared, reader, client
 
 
 def main():
-    from evaluation.staging import validate_isolated_instance_id
+    from evaluation.staging import StagingConfigurationError, validate_isolated_instance_id
 
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--isolated-evaluation", required=True, action="store_true")
@@ -212,6 +213,7 @@ def main():
     cli.add_argument("--approve-plan-sha256")
     cli.add_argument("--output", type=Path)
     args = cli.parse_args()
+    stage = "target configuration"
     try:
         root = PROJECT_ROOT
         if os.environ.get("DATABASE_URL") or os.environ.get("EIH_ISOLATED_DATABASE_URL"):
@@ -219,11 +221,14 @@ def main():
         baseline = validate_isolated_instance_id(args.baseline_instance)
         publisher = resolve_isolated_role("eih_publisher")
         reader = resolve_isolated_role("eih_reader")
+        stage = "local variant inputs"
         local, route, publications, chunks = build_inputs(root, baseline, publisher, reader)
         if args.plan.resolve().is_relative_to(root) or bool(args.output) != bool(args.approve_plan_sha256):
             raise PublicationError("Use an external plan and supply a fresh output directory for apply")
         if not args.approve_plan_sha256:
+            stage = "read-only destination inspection"
             plan = inspect_plan(local, publications, publisher, reader)
+            stage = "plan output"
             with args.plan.open("x", encoding="utf-8") as stream:
                 json.dump(plan, stream, indent=2)
             print(json.dumps({"plan_sha256": digest(plan), "instance_id": publisher.instance_id,
@@ -234,16 +239,18 @@ def main():
         plan = _read_object(args.plan, 256 * 1024)
         _require_plan_digest(plan, args.approve_plan_sha256)
         args.output.mkdir()
+        stage = "approved variant publication"
         result, prepared, client = apply_plan(
             plan, args.approve_plan_sha256, local, route, publications, chunks, publisher, reader, root,
         )
         atomic_write(args.output / "publication.json", json.dumps(result, indent=2))
+        stage = "variant retrieval"
         evaluate_variants(root, args.output, plan, publications, prepared, reader, client)
         print(json.dumps({"status": "evaluated", "experiment_count": len(publications)}))
-    except PublicationError as exc:
-        cli.exit(1, f"Variant execution failed: {exc}\n")
+    except (PublicationError, BenchmarkRoutingError, StagingConfigurationError) as exc:
+        cli.exit(1, f"Variant execution failed during {stage}: {exc}\n")
     except Exception as exc:
-        cli.exit(1, f"Variant execution failed: {type(exc).__name__}\n")
+        cli.exit(1, f"Variant execution failed during {stage}: {type(exc).__name__}\n")
 
 
 if __name__ == "__main__":

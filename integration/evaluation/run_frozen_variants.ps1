@@ -4,6 +4,7 @@ param(
     [string]$PythonPath = 'C:\Projects\engineering-intelligence-hub\.venv310\Scripts\python.exe',
     [string]$ApprovedPlanPath,
     [string]$ApprovePlanSha256,
+    [ValidatePattern('^eih-eval-[0-9a-f]{12}$')][string]$ResumeInstanceId,
     [switch]$ValidateBeforePlan,
     [switch]$StopBaselineForPlan
 )
@@ -12,11 +13,15 @@ $ErrorActionPreference = 'Stop'
 $stateDir = Join-Path $env:LOCALAPPDATA 'EIH\isolated-evaluation'
 $variantDir = Join-Path $stateDir 'variant-instance'
 $apply = $PSBoundParameters.ContainsKey('ApprovedPlanPath') -or $PSBoundParameters.ContainsKey('ApprovePlanSha256')
+$resume = $PSBoundParameters.ContainsKey('ResumeInstanceId')
 if ($apply -and (-not $ApprovedPlanPath -or $ApprovePlanSha256 -cnotmatch '^[0-9a-f]{64}$')) {
     throw 'Supply the explicitly approved plan path and canonical SHA-256 together.'
 }
 if ($apply -and ($StopBaselineForPlan -or $ValidateBeforePlan)) {
     throw 'Disposable validation and the optional baseline stop belong to planning.'
+}
+if ($resume -and ($apply -or $StopBaselineForPlan -or $ValidateBeforePlan)) {
+    throw 'Inspection resume uses only the existing running variant instance.'
 }
 if (@(Get-ChildItem Env: | Where-Object {
     $_.Name -match '^(EIH_|SUPABASE|PG|COMPOSE_)' -or
@@ -43,7 +48,7 @@ try {
     }
     . (Join-Path $Root 'integration\evaluation\persistent_topology.ps1')
 
-    if (-not $apply) {
+    if (-not $apply -and -not $resume) {
         if ($StopBaselineForPlan) {
             $baselineContainer = Set-VerifiedPersistentAddress $baseline.instance_id -PassThru
             Invoke-Docker @('container', 'stop', $baselineContainer) | Out-Null
@@ -59,6 +64,9 @@ try {
     if ($record.instance_id -cnotmatch '^eih-eval-[0-9a-f]{12}$' -or
         $record.instance_id -ceq $baseline.instance_id) {
         throw 'The variant deployment must use its own saved instance.'
+    }
+    if ($resume -and $record.instance_id -cne $ResumeInstanceId) {
+        throw 'The saved variant instance differs from the requested resume instance.'
     }
     Set-VerifiedPersistentAddress $record.instance_id
     $env:EIH_EVAL_ID = $record.instance_id
@@ -95,7 +103,7 @@ try {
     else {
         $plan = Join-Path $variantDir ("plan-" + [Guid]::NewGuid().ToString('N') + '.json')
         & $PythonPath @common --plan $plan
-        if ($LASTEXITCODE) { throw 'Read-only variant inspection failed.' }
+        if ($LASTEXITCODE) { throw "Read-only variant inspection failed (exit $LASTEXITCODE). See the diagnostic above." }
         Write-Output "Variant approval plan: $plan"
     }
 }

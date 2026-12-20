@@ -1,6 +1,6 @@
 """Build and evaluate corpus variants in isolated ``abl_<hash>`` schemas."""
 import argparse
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import hashlib
 import io
 import json
@@ -32,7 +32,7 @@ bootstrap_benchmark_cli()
 
 from backend.db import get_connection
 from scripts import reindex
-from evaluation.benchmark_corpus import _validate_chunk_fields
+from evaluation.benchmark_corpus import CorpusValidationError, _validate_chunk_fields, canonical_text
 from evaluation.benchmark_publication import Membership, digest
 from evaluation.benchmark_reports import validate_report_comparison
 from evaluation.provenance import require_clean_tree
@@ -43,6 +43,8 @@ PLAN_PATH = ROOT / "evaluation" / "ablation_plan.json"
 RUNS_PATH = ROOT / "evaluation" / "summaries" / "ablation_runs.jsonl"
 RESULTS_ROOT = ROOT / "evaluation" / "results" / "ablations"
 QUESTIONS_PATH = ROOT / "evaluation" / "questions.json"
+CHUNK_TOKENIZER_CACHE_KEY = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
+CHUNK_TOKENIZER_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
 
 
 def validate_ablation_schema(schema):
@@ -313,6 +315,33 @@ def variant_content_evidence(documents, chunks, chunk_size):
     }
 
 
+@contextmanager
+def verified_chunk_tokenizer_cache(scratch):
+    cache = ROOT / "data" / "tokenizers"
+    prior = os.environ.get("TIKTOKEN_CACHE_DIR")
+    if prior not in (None, str(cache)) or os.environ.get("DATA_GYM_CACHE_DIR"):
+        raise BenchmarkRoutingError("Variant review refuses chunk tokenizer cache overrides")
+    try:
+        # Windows Git can materialize the tracked text as CRLF. Tiktoken expects
+        # the pinned LF bytes, so give it a private cache and keep the checkout intact.
+        data = canonical_text((cache / CHUNK_TOKENIZER_CACHE_KEY).read_bytes())
+    except (OSError, CorpusValidationError):
+        raise BenchmarkRoutingError("Reviewed local chunk tokenizer cache is missing or invalid") from None
+    if hashlib.sha256(data).hexdigest() != CHUNK_TOKENIZER_SHA256:
+        raise BenchmarkRoutingError("Reviewed local chunk tokenizer cache SHA-256 differs")
+    local_cache = scratch / "tokenizer-cache"
+    local_cache.mkdir()
+    (local_cache / CHUNK_TOKENIZER_CACHE_KEY).write_bytes(data)
+    os.environ["TIKTOKEN_CACHE_DIR"] = str(local_cache)
+    try:
+        yield
+    finally:
+        if prior is None:
+            os.environ.pop("TIKTOKEN_CACHE_DIR", None)
+        else:
+            os.environ["TIKTOKEN_CACHE_DIR"] = prior
+
+
 def build_frozen_variant_contents(plans):
     """Derive reproducible rows and review evidence without opening a database."""
     paths = ("knowledge_base", "scripts/build_chunks.py", "backend/ingest", "data/tokenizers")
@@ -326,20 +355,13 @@ def build_frozen_variant_contents(plans):
     checkpoint = builder_checkpoint()
     if any(plan["chunking_recipe"]["builder_git_commit"] != checkpoint for plan in plans):
         raise BenchmarkRoutingError("Variant builder checkpoint differs from the review plan")
-    cache = ROOT / "data" / "tokenizers"
-    tokenizer = cache / "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
-    tokenizer_hash = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
-    if not tokenizer.is_file() or hashlib.sha256(tokenizer.read_bytes()).hexdigest() != tokenizer_hash:
-        raise BenchmarkRoutingError("Reviewed local chunk tokenizer cache is unavailable")
-    if os.environ.get("TIKTOKEN_CACHE_DIR", str(cache)) != str(cache) or os.environ.get("DATA_GYM_CACHE_DIR"):
-        raise BenchmarkRoutingError("Variant review requires the repository chunk tokenizer cache")
-    from scripts import build_chunks
-
-    documents = json.loads(build_chunks.MANIFEST_PATH.read_text(encoding="utf-8"))["documents"]
     by_recipe = {}
     rows_by_schema = {}
     reviewed = []
-    with TemporaryDirectory(prefix="eih-variant-review-") as scratch:
+    with TemporaryDirectory(prefix="eih-variant-review-") as scratch, verified_chunk_tokenizer_cache(Path(scratch)):
+        from scripts import build_chunks
+
+        documents = json.loads(build_chunks.MANIFEST_PATH.read_text(encoding="utf-8"))["documents"]
         artifact = Path(scratch) / "chunks.jsonl"
         for plan in plans:
             chunking = plan["chunking_recipe"]
@@ -350,7 +372,7 @@ def build_frozen_variant_contents(plans):
                 chunks = reindex.load_chunks(artifact)
                 by_recipe[recipe] = variant_content_evidence(documents, chunks, recipe[0]), chunks
             membership_evidence, chunks = by_recipe[recipe]
-            evidence = {**membership_evidence, "chunk_tokenizer_sha256": tokenizer_hash}
+            evidence = {**membership_evidence, "chunk_tokenizer_sha256": CHUNK_TOKENIZER_SHA256}
             reviewed.append({**plan, "content": evidence, "content_review_sha256": digest([plan, evidence])})
             rows_by_schema[plan["schema"]] = chunks
     if builder_checkpoint() != checkpoint:

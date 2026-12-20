@@ -1,6 +1,8 @@
 import json
 import hashlib
+import os
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +13,29 @@ from evaluation.benchmark_corpus import benchmark_identity
 
 def approved_route():
     return BenchmarkRoute(*benchmark_identity(APPROVED_CORPUS, APPROVED_RECIPE))
+
+
+@pytest.mark.parametrize(("working_bytes", "failure", "reason"), [
+    (b"token\n", RuntimeError, "synthetic builder failure"),
+    (b"token\r\n", RuntimeError, "synthetic builder failure"),
+    (b"other\r\n", BenchmarkRoutingError, "SHA-256 differs"),
+])
+def test_chunk_tokenizer_cache_pins_lf_without_changing_checkout(
+    tmp_path, monkeypatch, working_bytes, failure, reason,
+):
+    monkeypatch.setattr(run_ablation, "ROOT", tmp_path)
+    monkeypatch.setattr(run_ablation, "CHUNK_TOKENIZER_SHA256", hashlib.sha256(b"token\n").hexdigest())
+    monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
+    monkeypatch.delenv("DATA_GYM_CACHE_DIR", raising=False)
+    source = tmp_path / "data" / "tokenizers" / run_ablation.CHUNK_TOKENIZER_CACHE_KEY
+    source.parent.mkdir(parents=True)
+    source.write_bytes(working_bytes)
+    with pytest.raises(failure, match=reason):
+        with run_ablation.verified_chunk_tokenizer_cache(tmp_path):
+            assert (Path(os.environ["TIKTOKEN_CACHE_DIR"]) / source.name).read_bytes() == b"token\n"
+            raise RuntimeError("synthetic builder failure")
+    assert "TIKTOKEN_CACHE_DIR" not in os.environ
+    assert source.read_bytes() == working_bytes
 
 
 def test_frozen_ablation_plan_binds_all_18_namespaces(monkeypatch):

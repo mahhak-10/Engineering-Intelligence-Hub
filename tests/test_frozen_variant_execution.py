@@ -5,6 +5,7 @@ import pytest
 from evaluation import frozen_variant_execution as variants
 from evaluation import provision_staging_corpus as provision
 from evaluation.benchmark_publication import Membership, PublicationError, digest
+from evaluation.benchmark_routing import BenchmarkRoutingError
 from evaluation.review_readonly_probes import at_depth
 from evaluation.run_eval import score_question
 from evaluation.staging import StagingDatabaseTarget
@@ -49,6 +50,30 @@ def test_same_baseline_instance_rejected_before_inputs_are_loaded(monkeypatch):
     monkeypatch.setattr(variants, "require_clean_tree", lambda _: pytest.fail("build started"))
     with pytest.raises(PublicationError, match="separate instance"):
         variants.build_inputs(None, PUBLISHER.instance_id, PUBLISHER, READER)
+
+
+@pytest.mark.parametrize(("failure", "detail"), [
+    (BenchmarkRoutingError("Reviewed local chunk tokenizer cache SHA-256 differs"), "SHA-256 differs"),
+    (RuntimeError("synthetic credential"), "RuntimeError"),
+])
+def test_variant_cli_explains_safe_routing_failures_without_leaking_other_errors(
+    tmp_path, monkeypatch, capsys, failure, detail,
+):
+    monkeypatch.setattr("sys.argv", [
+        "variant", "--isolated-evaluation", "--baseline-instance", "eih-eval-000000000000",
+        "--plan", str(tmp_path / "unused.json"),
+    ])
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("EIH_ISOLATED_DATABASE_URL", raising=False)
+    monkeypatch.setattr(variants, "resolve_isolated_role", lambda role: PUBLISHER if role == "eih_publisher" else READER)
+    monkeypatch.setattr(variants, "build_inputs", Mock(side_effect=failure))
+    monkeypatch.setattr(variants, "inspect_plan", lambda *_: pytest.fail("database was opened"))
+    with pytest.raises(SystemExit) as exc:
+        variants.main()
+    assert exc.value.code == 1
+    diagnostic = capsys.readouterr().err
+    assert "local variant inputs" in diagnostic and detail in diagnostic
+    assert "synthetic credential" not in diagnostic
 
 
 def test_plan_digest_and_instance_binding_precede_embedding_and_writes(monkeypatch):
