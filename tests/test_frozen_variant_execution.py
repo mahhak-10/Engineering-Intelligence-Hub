@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -9,6 +10,7 @@ from evaluation.benchmark_routing import BenchmarkRoutingError
 from evaluation.review_readonly_probes import at_depth
 from evaluation.run_eval import score_question
 from evaluation.staging import StagingDatabaseTarget
+from integration.evaluation import resume_frozen_run
 
 
 PUBLISHER = StagingDatabaseTarget(
@@ -19,6 +21,85 @@ READER = StagingDatabaseTarget(
 )
 PUBLICATION = variants.VariantPublication("abl_" + "a" * 8, "a" * 64, "b" * 64, "c" * 64, 28,
                                          Membership([], []))
+
+
+@pytest.mark.parametrize("fail_twice", [False, True])
+def test_evaluation_only_checkpoints_and_bounds_snapshot_recovery(tmp_path, monkeypatch, fail_twice):
+    from backend import retrieval
+    from evaluation.benchmark_publication import PublicationVerificationError
+
+    schema = PUBLICATION.schema
+    spec = {"label": "synthetic", "schema": schema, "mode": "keyword", "hybrid_keyword_mode": None,
+            "retrieval": {"top_k": 3, "per_source_cap": 1}}
+    local = {"git_commit": "synthetic", "variants": [spec]}
+    plan = {**local, "destinations": {schema: {"kind": "absent"}}, "ddl_hooks": {}}
+    approval = digest(plan)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan))
+    output = tmp_path / "results"
+    output.mkdir()
+    (output / "publication.json").write_text(json.dumps({
+        "plan_sha256": approval, "instance_id": READER.instance_id,
+        "independently_verified": 1, "status": "published", "created": [schema],
+    }))
+    questions = [
+        {"id": qid, "question": qid, "type": "single_source", "answerable": True,
+         "expected_sources": ["knowledge_base/example.md"]}
+        for qid in ("q1", "q2", "q3")
+    ]
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    for key in ("DATABASE_URL", "EIH_ISOLATED_DATABASE_URL", "PYTHONPATH"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("sys.argv", [
+        "resume", "--evaluation-only", "--baseline-instance", "eih-eval-000000000000",
+        "--plan", str(plan_path), "--approve-plan-sha256", approval, "--output", str(output),
+    ])
+    monkeypatch.setattr(variants, "build_inputs", lambda *_: (local, None, {schema: PUBLICATION}, {schema: []}))
+    monkeypatch.setattr(variants, "apply_plan", lambda *_: pytest.fail("attempted publication"))
+    monkeypatch.setattr(variants, "inspect_plan", lambda *_: pytest.fail("connected as publisher"))
+    monkeypatch.setattr(variants, "benchmark_embedding_client", lambda *_, **__: object())
+    monkeypatch.setattr(variants, "prepare_rows", lambda *_: [])
+    monkeypatch.setattr(variants, "resolve_isolated_role", lambda role: READER if role == "eih_reader"
+                        else pytest.fail("requested publisher credentials"))
+    monkeypatch.setattr(variants, "require_clean_tree", lambda _: "synthetic")
+    read_json = variants.read_json
+    monkeypatch.setattr(variants, "read_json", lambda path: questions if path.name == "questions.json" else read_json(path))
+    snapshots, queried = [], []
+
+    def verified(reader, publication, prepared, hooks, action):
+        cursor = Mock()
+        snapshots.append(cursor)
+        action(cursor, "extensions")
+
+    def search(query, *args):
+        queried.append(query)
+
+        def sql(cursor, _):
+            assert cursor is snapshots[-1]
+            if query == "q2" and (len(snapshots) == 1 or fail_twice):
+                raise PublicationVerificationError("variant_question", "unverified", ("database_error",),
+                                                   sqlstate="57014")
+            return []
+
+        return args[-2](sql)
+
+    monkeypatch.setattr(variants, "verified_read", verified)
+    monkeypatch.setattr(retrieval, "_search_in_relation", search)
+    if fail_twice:
+        with pytest.raises(SystemExit) as err:
+            resume_frozen_run.main()
+        assert err.value.code == 1
+        assert not (output / "synthetic.json").exists()
+        assert queried == ["q1", "q2", "q2"]
+    else:
+        resume_frozen_run.main()
+        assert queried == ["q1", "q2", "q2", "q3"]
+        resume_frozen_run.main()
+        assert len(queried) == 4
+        assert (output / "synthetic.json").is_file()
+    assert len(snapshots) == 2
+    progress = read_json(output / ".synthetic.progress.json")
+    assert [row["id"] for row in progress["questions"]] == (["q1"] if fail_twice else ["q1", "q2", "q3"])
 
 
 def test_metrics_compare_actual_depth_and_count_complete_multi_source_answers():

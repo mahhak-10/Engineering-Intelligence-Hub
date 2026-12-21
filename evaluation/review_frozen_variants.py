@@ -85,7 +85,7 @@ def main():
         results.append({
             "variant": spec, "report_sha256": hashlib.sha256(raw).hexdigest(), "question_count": len(rows),
             "metrics": metrics, "baseline_at_same_depth": variants.at_depth(baseline_rows, depth),
-            "latency_ms": latency,
+            "latency_ms": latency, "latency_scope": report.get("latency_scope", "includes_reader_verification"),
         })
     print(json.dumps({
         "plan_sha256": args.plan_sha256, "publication_receipt_sha256": hashlib.sha256(receipt_path.read_bytes()).hexdigest(),

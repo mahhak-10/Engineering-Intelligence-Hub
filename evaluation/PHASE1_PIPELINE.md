@@ -1,6 +1,6 @@
 # Phase 1 evaluation pipeline
 
-Phase 1 runs the frozen retrieval benchmark (45 questions: 33 answerable and 12 unanswerable), compares vector, keyword and hybrid modes, then evaluates 18 isolated chunk/retrieval variants. The production default remains vector retrieval.
+The completed isolated benchmark covers three baselines, seven probes, and 18 ablations on 45 frozen questions. Start with the [release results and offline audit](summaries/isolated_retrieval_release.md). The historical runner below targets a different database layout with shared public tables. The app defaults to vector retrieval.
 
 ## What writes data
 

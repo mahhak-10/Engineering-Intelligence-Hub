@@ -47,4 +47,4 @@ No database or provider call is needed. Report these separately as human-assiste
 
 ## Release status
 
-The project has a reproducible local retrieval baseline, seven verified probes, and 13 verified ablation reports. Remaining release evidence includes five ablation reports and manual answer ratings. For deployment, the README describes the local FastAPI and frontend setup and its current limits. Public multi-user deployment still requires authentication, per-user ownership and shared rate limiting. Pushes, tags and release publication require separate approval.
+The project has a reproducible local retrieval baseline, seven verified probes, and 18 verified ablation reports. Manual answer ratings remain pending. For deployment, the README describes the local FastAPI and frontend setup and its current limits. Public multi-user deployment still requires authentication, per-user ownership and shared rate limiting. Pushes, tags and release publication require separate approval.

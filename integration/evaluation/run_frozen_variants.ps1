@@ -5,6 +5,7 @@ param(
     [string]$ApprovedPlanPath,
     [string]$ApprovePlanSha256,
     [switch]$Resumable,
+    [switch]$EvaluationOnly,
     [ValidatePattern('^eih-eval-[0-9a-f]{12}$')][string]$ResumeInstanceId,
     [switch]$ValidateBeforePlan,
     [switch]$StopBaselineForPlan
@@ -19,6 +20,7 @@ if ($apply -and (-not $ApprovedPlanPath -or $ApprovePlanSha256 -cnotmatch '^[0-9
     throw 'Supply the explicitly approved plan path and canonical SHA-256 together.'
 }
 if ($Resumable -and -not $apply) { throw 'Resumable execution requires explicit plan approval.' }
+if ($EvaluationOnly -and -not $Resumable) { throw 'Evaluation-only recovery requires resumable execution.' }
 if ($apply -and ($StopBaselineForPlan -or $ValidateBeforePlan)) {
     throw 'Disposable validation and the optional baseline stop belong to planning.'
 }
@@ -29,7 +31,8 @@ if (@(Get-ChildItem Env: | Where-Object {
     $_.Name -match '^(EIH_|SUPABASE|PG|COMPOSE_)' -or
     $_.Name -in @('DATABASE_URL', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PYTHONPATH', 'PYTHON_DOTENV_DISABLED')
 }).Count) { throw 'Use a clean PowerShell session without staging or deployment overrides.' }
-$secrets = @('EIH_EVAL_PUBLISHER_PASSWORD', 'EIH_EVAL_READER_PASSWORD', 'EIH_ISOLATED_IDENTITY_MARKER')
+$secrets = @('EIH_EVAL_READER_PASSWORD', 'EIH_ISOLATED_IDENTITY_MARKER')
+if (-not $EvaluationOnly) { $secrets += 'EIH_EVAL_PUBLISHER_PASSWORD' }
 $environmentNames = $secrets + @('EIH_EVAL_ID', 'EIH_EVAL_DB_IP', 'EIH_ISOLATED_PUBLISHER_URL',
     'EIH_ISOLATED_READER_URL', 'PYTHON_DOTENV_DISABLED')
 
@@ -86,8 +89,10 @@ try {
             $secure.Dispose()
         }
     }
-    $env:EIH_ISOLATED_PUBLISHER_URL = 'postgresql://eih_publisher:{0}@127.0.0.1:55432/eih_eval' -f (
-        [Uri]::EscapeDataString($env:EIH_EVAL_PUBLISHER_PASSWORD))
+    if (-not $EvaluationOnly) {
+        $env:EIH_ISOLATED_PUBLISHER_URL = 'postgresql://eih_publisher:{0}@127.0.0.1:55432/eih_eval' -f (
+            [Uri]::EscapeDataString($env:EIH_EVAL_PUBLISHER_PASSWORD))
+    }
     $env:EIH_ISOLATED_READER_URL = 'postgresql://eih_reader:{0}@127.0.0.1:55432/eih_eval' -f (
         [Uri]::EscapeDataString($env:EIH_EVAL_READER_PASSWORD))
     foreach ($name in @('EIH_EVAL_PUBLISHER_PASSWORD', 'EIH_EVAL_READER_PASSWORD')) {
@@ -100,7 +105,9 @@ try {
         if ($Resumable) {
             $output = Join-Path $variantDir "results-$ApprovePlanSha256"
             $runner = Join-Path $PSScriptRoot 'resume_frozen_run.py'
-            & $PythonPath -B $runner --baseline-instance $baseline.instance_id --plan $plan --approve-plan-sha256 $ApprovePlanSha256 --output $output
+            $executionFlags = @()
+            if ($EvaluationOnly) { $executionFlags += '--evaluation-only' }
+            & $PythonPath -B $runner --baseline-instance $baseline.instance_id --plan $plan --approve-plan-sha256 $ApprovePlanSha256 --output $output @executionFlags
             if ($LASTEXITCODE) { throw "Variant run stopped. Retained output: $output. See the diagnostic above." }
         }
         else {

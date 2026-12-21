@@ -1,60 +1,22 @@
 # Engineering Intelligence Hub
 
-An AI-powered engineering knowledge platform that uses
-Retrieval-Augmented Generation (RAG) to help developers
-understand documentation, source code, architecture,
-and engineering incidents.
-
-## Problem
-
-Software projects contain large amounts of documentation,
-source code, issues, and technical knowledge. Developers
-often spend significant time searching through this
-information.
-
-Engineering Intelligence Hub provides a single AI-powered
-interface for retrieving and understanding this knowledge.
-
-## Planned Features
-
-- Engineering document search
-- AI-powered Q&A
-- Source citations
-- Repository/code understanding
-- Debugging assistance
-- Incident retrieval
-- Architecture understanding
+A local research prototype for searching engineering documentation, source code, and incident reports. The web app supports document uploads, search, and streamed answers with source citations. The isolated benchmark uses a frozen corpus and a separate PostgreSQL deployment.
 
 ## Architecture
 
 ```text
-Documents / Code / Issues
-          |
-          v
-        Parse
-          |
-          v
-        Chunk
-          |
-          v
-       Embeddings
-          |
-          v
-      Vector Database
-          |
-          v
-     Vector Retrieval
-          |
-          v
-          LLM
-          |
-          v
- Answer + Citations
+PDF / TXT / Markdown / source code
+       -> parse and chunk -> embeddings -> PostgreSQL + pgvector
+Next.js -> FastAPI -> retrieval -> ranked passages
+                              -> optional chat provider -> answer and citations
+
+Frozen benchmark -> isolated baseline and variant instances
+                 -> verified reader snapshots -> per-question reports
 ```
 
 ## Run the backend and frontend locally
 
-1. Configure `DATABASE_URL` in the root `.env` and install the Python dependencies with `python -m pip install -r requirements.txt`.
+1. Install the Python dependencies with `python -m pip install -r requirements.txt`. Configure `DATABASE_URL` in the root `.env` for the app database and provide its trusted CA at `certs/supabase-ca.crt`. The app connection verifies the certificate and hostname and requires TLS 1.2 or newer.
 2. Apply the ordered SQL files in `database/migrations/`, including `20261106_001_web_mvp.sql` for uploads, page citations, and conversation latency.
 3. Start FastAPI from the repository root: `uvicorn backend.main:app --reload --port 8000`.
 4. In `frontend/`, copy `.env.example` to `.env.local` (the default API URL is `http://localhost:8000`), then run `npm ci` and `npm run dev`.
@@ -66,19 +28,16 @@ The chat page streams answer text, links numbered citations to full source chunk
 
 Run the offline backend unit suite with `.\scripts\test.ps1` (or `.\.venv310\Scripts\python.exe -m pytest`). Pytest is scoped to `tests/`; the database/API smoke check is separate and requires a running local backend: `.\scripts\test.ps1 -Live`.
 
-## Answer evaluation
+## Benchmark results
 
-The [verified isolated baseline](evaluation/summaries/isolated_baseline_2fc9e29.md) reached 87.88% Hit@10 with vector retrieval and a two-chunk source cap. The [seven probes](evaluation/summaries/isolated_readonly_probes_2fc9e29.md) found that a one-chunk cap improves coverage at k=5. Among the [saved rechunked reports](evaluation/summaries/isolated_variants_c1c7d18.md), vector at k=5 with 500-token chunks, 50-token overlap, headers on and cap 1 matched the baseline hit rate. All 18 variant schemas passed reader verification. Five evaluation reports and manual answer ratings are still outstanding.
+The isolated benchmark verified **28 retrieval runs and 1,260 question evaluations**. The original vector baseline at k=10, cap 2 had the highest measured source recall at **77.27%**. The best five-result configuration used vector retrieval, 500-token chunks, 50-token overlap, headers on and cap 1. It reached **87.88% Hit@5**, exceeding the 80% target. Full multi-source coverage reached at most 1 of 11 questions. [All results, methodology, and offline reproduction](evaluation/summaries/isolated_retrieval_release.md)
 
-Answer evaluation uses the verified isolated frozen benchmark. Run a budget preview with `python -m evaluation.run_answer_eval --budget-preview --isolated-evaluation --frozen-benchmark --publication-sha256 <digest> --output-dir <fresh-external-folder>`. Review its approval digest before configuring a dedicated `EIH_ANSWER_API_KEY` and running the same command with `--approve-run-sha256 <digest>` in place of `--budget-preview`. Results and the 15-row human review CSV are saved in that folder. A human must fill all four rating fields (`pass`/`fail`) before `python -m evaluation.score_human_review` can calculate judge-human agreement.
+## Zero-cost answer evaluation
 
-See [the Phase 1 evaluation pipeline guide](evaluation/PHASE1_PIPELINE.md) for retrieval/ablation scope, checkpoint resume rules, database writes, safe reruns, cleanup and validation limits.
+Complete the existing `author.json` with cited answers or abstentions, then have a reviewer fill `reviewer.json` against the supplied reference answers. The packets are under `%LOCALAPPDATA%\EIH\isolated-evaluation\results\eb1d93446823cf34\manual-answer-review`. Manual ratings and the original model answer targets remain unmeasured. [Packet workflow](evaluation/summaries/isolated_retrieval_release.md#zero-cost-manual-answer-workflow)
 
-## Known limitations
+## Release scope and limitations
 
-- Uploads and chat history require the additive `20261106_001_web_mvp.sql` migration to be applied to the target Supabase database.
-- PDF indexing depends on PyMuPDF and supports text extraction; scanned/image-only PDFs need OCR, which is not included.
-- The upload library has no user authentication or per-user ownership. Deletion is limited to rows created under the `uploads/` namespace.
-- Rate limiting is process-local and is not a substitute for a shared production limiter.
-- Answer-quality scores and judge-human agreement are pending. The local review can measure correctness, grounding, citations and abstention without provider charges.
-- Production deployment and the requested recorded demo are not included in the local MVP.
+- Use the app on loopback with trusted data. Public deployment requires authentication, per-user document and conversation authorization, and shared rate limiting. The current limiter is process-local.
+- Uploads and conversation history require the additive `20261106_001_web_mvp.sql` migration. PDF indexing extracts text with PyMuPDF. Scanned PDFs require external OCR.
+- The isolated benchmark uses its own database and credentials. The historical Phase 1 runner has different database behavior. [Verified isolated workflow and historical runbook](evaluation/PHASE1_PIPELINE.md)

@@ -7,6 +7,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 
 @contextmanager
@@ -37,12 +38,56 @@ def destination_decision(plan, current):
     return "refuse"
 
 
+def evaluate_in_snapshot(v, retrieval, reader, publication, prepared, hooks,
+                         spec, questions, rows, query_vectors, client, save):
+    """Verify once and run all remaining queries against that same snapshot."""
+    from evaluation.benchmark_publication import PublicationVerificationError, database_operation
+    from pg8000.exceptions import InterfaceError
+
+    schema = publication.schema
+    top_k = spec["retrieval"]["top_k"]
+
+    def read(cursor, vector_schema):
+        cursor.execute("SET LOCAL statement_timeout = '6s'")
+        cursor.execute("SET LOCAL lock_timeout = '3s'")
+        cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '60s'")
+        for question in questions[len(rows):]:
+            query = question["question"]
+
+            def embed():
+                if query not in query_vectors:
+                    query_vectors[query] = v.benchmark_query_embedding(client, query)
+                return query_vectors[query]
+
+            def search(action):
+                with database_operation("variant_question"):
+                    try:
+                        return action(cursor, vector_schema)
+                    except InterfaceError as exc:
+                        if isinstance(exc.__cause__, TimeoutError):
+                            raise PublicationVerificationError(
+                                "variant_question", "unverified", ("socket_timeout",),
+                            ) from None
+                        raise
+
+            started = time.perf_counter()
+            results = retrieval._search_in_relation(
+                query, top_k, spec["mode"], None, spec["hybrid_keyword_mode"] or "legacy",
+                1.0, 1.0, 60, f"{schema}.chunks", search, embed,
+            )
+            rows.append(v.score_question(question, results, (time.perf_counter() - started) * 1000))
+            save(rows)
+
+    v.verified_read(reader, publication, prepared, hooks, read)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--baseline-instance", required=True)
     cli.add_argument("--plan", required=True, type=Path)
     cli.add_argument("--approve-plan-sha256", required=True)
     cli.add_argument("--output", required=True, type=Path)
+    cli.add_argument("--evaluation-only", action="store_true")
     args = cli.parse_args()
 
     # This operator tool deliberately loads the committed implementation, not
@@ -54,6 +99,7 @@ def main():
     ):
         cli.exit(1, "Resume requires explicit isolated role URLs and disabled dotenv.\n")
     from evaluation import frozen_variant_execution as v
+    from evaluation.benchmark_publication import PublicationVerificationError
     from evaluation.review_readonly_probes import validate_rows
     from evaluation.staging import StagingConfigurationError, validate_isolated_instance_id
     from backend import retrieval
@@ -65,8 +111,9 @@ def main():
         plan = v._read_object(args.plan, 256 * 1024)
         v._require_plan_digest(plan, args.approve_plan_sha256)
         baseline = validate_isolated_instance_id(args.baseline_instance)
-        publisher = v.resolve_isolated_role("eih_publisher")
         reader = v.resolve_isolated_role("eih_reader")
+        publisher = (SimpleNamespace(instance_id=reader.instance_id, username="eih_publisher")
+                     if args.evaluation_only else v.resolve_isolated_role("eih_publisher"))
         local, route, publications, chunks = v.build_inputs(root, baseline, publisher, reader)
         if plan != {**local, "ddl_hooks": plan.get("ddl_hooks"), "destinations": plan.get("destinations")}:
             raise v.PublicationError("Plan does not match the committed inputs or instance")
@@ -75,11 +122,63 @@ def main():
         ):
             raise v.PublicationError("Resume requires the original approved all-absent plan")
         with run_lock(args.output):
-            stage = "read-only destination inspection"
-            current = v.inspect_plan(local, publications, publisher, reader)
             paths = {spec["label"]: args.output / f"{spec['label']}.json" for spec in plan["variants"]}
             receipt = args.output / "publication.json"
-            decision = destination_decision(plan, current)
+            verified = {
+                "plan_sha256": args.approve_plan_sha256, "instance_id": reader.instance_id,
+                "independently_verified": len(publications),
+            }
+            stage = "saved publication and report verification"
+            if args.evaluation_only and not receipt.is_file():
+                raise v.PublicationError("Evaluation-only recovery requires the saved reader verification receipt")
+            if receipt.is_file():
+                saved = v.read_json(receipt)
+                if (
+                    any(saved.get(key) != value for key, value in verified.items())
+                    or (saved.get("status"), sorted(saved.get("created", []))) not in (
+                        ("published", sorted(publications)), ("already_published", []),
+                    )
+                ):
+                    raise v.PublicationError("Saved verification receipt differs from the approved run")
+            questions = v.read_json(root / v.QUESTIONS_PATH)
+            pending = []
+            for spec in plan["variants"]:
+                schema = spec["schema"]
+                top_k = spec["retrieval"]["top_k"]
+                report_path = paths[spec["label"]]
+                progress = args.output / f".{spec['label']}.progress.json"
+                provenance = {
+                    "plan_sha256": args.approve_plan_sha256, "instance_id": reader.instance_id, "variant": spec,
+                }
+                saved_path = report_path if report_path.exists() else progress
+                rows = []
+                if saved_path.exists():
+                    report = v.read_json(saved_path)
+                    rows = report["questions"]
+                    if any(report.get(k) != val for k, val in provenance.items()):
+                        raise v.PublicationError("Saved variant report has different provenance")
+                    if not isinstance(rows, list) or any(
+                        not isinstance(row, dict) or row.get("latency_ms", -1) < 0 for row in rows
+                    ):
+                        raise v.PublicationError("Saved variant rows are malformed")
+                    validate_rows(rows, {"top_k": top_k}, questions,
+                                  {chunk["chunk_id"]: chunk for chunk in chunks[schema]})
+                    if saved_path == report_path:
+                        if (len(rows) != len(questions) or report["metrics"] != v.at_depth(rows, top_k)
+                                or report["latency_ms"] != v.latency_summary([row["latency_ms"] for row in rows])):
+                            raise v.PublicationError("Saved variant report metrics or question count differ")
+                        continue
+                    if report.get("latency_scope") != "query_only":
+                        raise v.PublicationError("Saved variant checkpoint has unknown timing provenance")
+                pending.append((spec, report_path, progress, provenance, rows))
+            if args.evaluation_only and not pending:
+                print(json.dumps({"status": "evaluated", "experiment_count": len(paths), "new_reports": 0}))
+                return
+
+            stage = "read-only destination inspection"
+            decision = "verify_only" if args.evaluation_only else destination_decision(
+                plan, v.inspect_plan(local, publications, publisher, reader),
+            )
             if decision == "publish":
                 if receipt.exists() or any(path.exists() for path in paths.values()):
                     raise v.PublicationError("Saved results exist but variant destinations are absent")
@@ -91,7 +190,9 @@ def main():
                 stage = "independent vector preparation for read-only recovery"
                 client = v.benchmark_embedding_client(route, "vector", root=root)
                 prepared, by_membership = {}, {}
-                for schema, publication in publications.items():
+                needed = ({spec["schema"] for spec, *_ in pending} if args.evaluation_only else publications)
+                for schema in needed:
+                    publication = publications[schema]
                     fingerprint = v.digest(publication.membership.chunks)
                     if fingerprint not in by_membership:
                         by_membership[fingerprint] = v.prepare_rows(chunks[schema], client, publication.membership)
@@ -101,70 +202,47 @@ def main():
                 result = {"status": "already_published", "created": []}
             else:
                 raise v.PublicationError("Destination drift or mixed state requires a fresh inspection")
-            stage = "independent reader verification"
-            for schema, publication in publications.items():
-                v.verified_read(reader, publication, prepared[schema], plan["ddl_hooks"], lambda *_: None)
-            verified = {
-                "plan_sha256": args.approve_plan_sha256, "instance_id": reader.instance_id,
-                "independently_verified": len(publications),
-            }
-            if receipt.exists():
-                saved = v.read_json(receipt)
-                if any(saved.get(key) != value for key, value in verified.items()):
-                    raise v.PublicationError("Saved verification receipt differs from the approved run")
-            else:
+            if not receipt.exists():
+                stage = "independent reader verification"
+                for schema, publication in publications.items():
+                    v.verified_read(reader, publication, prepared[schema], plan["ddl_hooks"], lambda *_: None)
                 v.atomic_write(receipt, json.dumps({**result, **verified}, indent=2))
-            stage = "variant evaluation and report verification"
-            questions = v.read_json(root / v.QUESTIONS_PATH)
             query_vectors = {}
+            recovery_available = True
             old_cap = retrieval.MAX_CHUNKS_PER_SOURCE
             try:
-                for spec in plan["variants"]:
+                for spec, report_path, progress, provenance, rows in pending:
+                    stage = f"variant evaluation ({spec['label']})"
                     schema = spec["schema"]
                     top_k = spec["retrieval"]["top_k"]
-                    report_path = paths[spec["label"]]
-                    provenance = {
-                        "plan_sha256": args.approve_plan_sha256, "instance_id": reader.instance_id, "variant": spec,
-                    }
-                    if report_path.is_file():
-                        report = v.read_json(report_path)
-                        rows = report["questions"]
-                        if len(rows) != len(questions) or any(report.get(k) != val for k, val in provenance.items()):
-                            raise v.PublicationError("Saved variant report has different provenance")
-                        validate_rows(rows, {"top_k": top_k}, questions,
-                                      {chunk["chunk_id"]: chunk for chunk in chunks[schema]})
-                        if (report["metrics"] != v.at_depth(rows, top_k) or
-                                report["latency_ms"] != v.latency_summary([row["latency_ms"] for row in rows])):
-                            raise v.PublicationError("Saved variant report metrics differ")
-                        continue
                     retrieval.MAX_CHUNKS_PER_SOURCE = spec["retrieval"]["per_source_cap"] or 0
-                    rows = []
-                    for question in questions:
-                        query = question["question"]
+                    metadata = {**provenance, "latency_scope": "query_only"}
 
-                        def embed():
-                            if query not in query_vectors:
-                                query_vectors[query] = v.benchmark_query_embedding(client, query)
-                            return query_vectors[query]
+                    def save(items):
+                        v.atomic_write(progress, json.dumps({**metadata, "questions": items}, indent=2))
 
-                        def verified(action):
-                            return v.verified_read(
-                                reader, publications[schema], prepared[schema], plan["ddl_hooks"], action,
+                    while True:
+                        try:
+                            evaluate_in_snapshot(
+                                v, retrieval, reader, publications[schema], prepared[schema], plan["ddl_hooks"],
+                                spec, questions, rows, query_vectors, client, save,
                             )
-
-                        started = time.perf_counter()
-                        results = retrieval._search_in_relation(
-                            query, top_k, spec["mode"], None, spec["hybrid_keyword_mode"] or "legacy",
-                            1.0, 1.0, 60, f"{schema}.chunks", verified, embed,
-                        )
-                        rows.append(v.score_question(question, results, (time.perf_counter() - started) * 1000))
+                            break
+                        except PublicationVerificationError as exc:
+                            if (not recovery_available or exc.diagnostic["stage"] != "variant_question"
+                                    or "close" in exc.diagnostic.get("cleanup_failures", [])
+                                    or (exc.diagnostic.get("sqlstate") not in ("57014", "55P03")
+                                        and exc.diagnostic["codes"] != ["socket_timeout"])):
+                                raise
+                            recovery_available = False
+                            print("Query timed out. Opening one new verified snapshot.", file=sys.stderr, flush=True)
                     v.atomic_write(report_path, json.dumps({
-                        **provenance, "metrics": v.at_depth(rows, top_k), "questions": rows,
+                        **metadata, "metrics": v.at_depth(rows, top_k), "questions": rows,
                         "latency_ms": v.latency_summary([row["latency_ms"] for row in rows]),
                     }, indent=2))
             finally:
                 retrieval.MAX_CHUNKS_PER_SOURCE = old_cap
-            print(json.dumps({"status": "evaluated", "experiment_count": len(paths)}))
+            print(json.dumps({"status": "evaluated", "experiment_count": len(paths), "new_reports": len(pending)}))
     except (v.PublicationError, v.BenchmarkRoutingError, StagingConfigurationError) as exc:
         cli.exit(1, f"Variant run failed during {stage}: {exc}\n")
     except Exception as exc:
