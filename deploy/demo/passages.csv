@@ -1,0 +1,4 @@
+source,text
+demo/retries.md,The fictional Beacon worker retries a timed-out delivery twice. Each retry uses the same delivery identifier to avoid a duplicate receipt.
+demo/maintenance.md,Beacon enters maintenance mode when its operator pauses the synthetic queue. The status page stays available and queued deliveries resume after the pause is lifted.
+demo/retention.md,Beacon retains synthetic delivery receipts for seven days. The nightly retention job discards expired receipts.

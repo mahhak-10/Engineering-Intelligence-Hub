@@ -296,10 +296,11 @@ export async function streamChat(
   request: ChatRequest,
   signal: AbortSignal,
   onAnswer: (answer: string) => void,
+  endpoint = `${API_URL}/chat/stream`,
 ): Promise<ChatResponse> {
   let response: Response;
   try {
-    response = await fetch(`${API_URL}/chat/stream`, {
+    response = await fetch(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request), signal,
     });

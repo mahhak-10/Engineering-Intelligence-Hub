@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: eih-portfolio
+    runtime: docker
+    plan: free
+    numInstances: 1
+    autoDeployTrigger: "off"
+    dockerfilePath: ./deploy/demo/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: DEMO_FRONTEND_ORIGIN
+        sync: false
+      - key: DEMO_VISITOR_PASSWORD
+        sync: false
+      - key: PYTHON_DOTENV_DISABLED
+        value: "1"
+      - key: EIH_DEMO_MODE
+        value: "1"
+      - key: EIH_DB_CA_PATH
+        value: /usr/local/lib/python3.12/site-packages/certifi/cacert.pem
+      - key: DEMO_DATABASE_URL
+        sync: false
+      - key: DEMO_BACKEND_TOKEN
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_MODEL
+        value: openai/gpt-oss-20b

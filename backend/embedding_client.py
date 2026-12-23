@@ -1,4 +1,5 @@
 import hashlib
+import os
 import platform
 import sys
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ class EmbeddingClient:
     def __init__(
         self, model_name="BAAI/bge-small-en-v1.5", *,
         pinned_assets: PinnedEmbeddingAssets | None = None,
+        cache_enabled=True, cpu_threads=None,
     ):
         self.model_name = self.MODEL_IDENTIFIER
         if pinned_assets is not None:
@@ -49,9 +51,8 @@ class EmbeddingClient:
             return
 
         root = Path(__file__).resolve().parents[1]
-        self.model_path = (
-            root / "models" / "bge-small-en-v1.5" / "onnx" / "model.onnx"
-        )
+        self.model_path = Path(os.environ.get("EIH_MODEL_PATH",
+            root / "models" / "bge-small-en-v1.5" / "onnx" / "model.onnx"))
 
         cache_dir = (
             Path.home()
@@ -61,7 +62,8 @@ class EmbeddingClient:
             / "models--BAAI--bge-small-en-v1.5"
             / "snapshots"
         )
-        tokenizer_files = list(cache_dir.glob("*/tokenizer.json"))
+        tokenizer_path = os.environ.get("EIH_TOKENIZER_PATH")
+        tokenizer_files = [Path(tokenizer_path)] if tokenizer_path else list(cache_dir.glob("*/tokenizer.json"))
 
         if not self.model_path.is_file():
             raise FileNotFoundError(f"ONNX model not found: {self.model_path}")
@@ -71,11 +73,18 @@ class EmbeddingClient:
 
         self.tokenizer = Tokenizer.from_file(str(tokenizer_files[0]))
         self.tokenizer.enable_truncation(max_length=_MAX_TOKENS)
+        options = {}
+        if cpu_threads is not None:
+            session_options = ort.SessionOptions()
+            session_options.intra_op_num_threads = cpu_threads
+            session_options.inter_op_num_threads = cpu_threads
+            options["sess_options"] = session_options
         self.session = ort.InferenceSession(
             str(self.model_path),
             providers=[_CPU_PROVIDER],
+            **options,
         )
-        self.cache = EmbeddingCache()
+        self.cache = EmbeddingCache() if cache_enabled else None
 
     def _load_pinned(self, assets: PinnedEmbeddingAssets):
         from evaluation.benchmark_corpus import (
