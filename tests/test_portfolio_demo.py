@@ -47,7 +47,8 @@ def test_chunked_body_limit(api):
 
 def test_quota_fail_closed(api, monkeypatch):
     monkeypatch.setattr(demo, "database", lambda **kw: False)
-    assert api.post("/chat/stream", json={"question": "ok"}).status_code == 429
+    response = api.post("/chat/stream", json={"question": "ok"})
+    assert response.status_code == 429 and response.headers["X-EIH-Demo-Limit"] == "quota"
     def unavailable(**kwargs):
         raise RuntimeError("private diagnostic")
     monkeypatch.setattr(demo, "database", unavailable)
@@ -68,6 +69,7 @@ def test_concurrent_request_cannot_reserve_twice(api, monkeypatch):
         assert entered.wait(5)
         response = api.post("/chat/stream", json={"question": "second"})
         assert response.status_code == 429 and response.json()["detail"] == "Busy"
+        assert response.headers["X-EIH-Demo-Limit"] == "busy"
     finally:
         release.set()
         first.join(5)

@@ -3,6 +3,7 @@ WORKDIR /web
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
+COPY deploy/demo/passages.csv /deploy/demo/passages.csv
 ENV NEXT_TELEMETRY_DISABLED=1 EIH_DEMO_MODE=1
 RUN npm run build
 

@@ -4,6 +4,7 @@ import { challenge, demoAuthorized } from "./lib/demo-auth";
 // One Node process per demo instance. Ignore visitor-supplied forwarding headers.
 let failures = 0;
 let resetAt = 0;
+const demoPages = new Set(["/demo", "/demo/dashboard", "/demo/library"]);
 
 export function proxy(request: NextRequest) {
   if (process.env.EIH_DEMO_MODE !== "1") {
@@ -26,7 +27,9 @@ export function proxy(request: NextRequest) {
     return challenge();
   }
   if (path === "/") return NextResponse.redirect(new URL("/demo", request.url));
-  if (path !== "/demo" && path !== "/api/demo/chat") return new Response(null, { status: 404 });
+  const isRead = request.method === "GET" || request.method === "HEAD";
+  if (!(isRead && demoPages.has(path)) && !(request.method === "POST" && path === "/api/demo/chat"))
+    return new Response(null, { status: 404 });
   const response = NextResponse.next();
   response.headers.set("Cache-Control", "private, no-store");
   return response;

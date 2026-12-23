@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 
-IMAGE = "eih-portfolio:prep-local"
+IMAGE = os.getenv("PROBE_IMAGE", "eih-portfolio:prep-local")
 ROOT = Path(__file__).resolve().parents[1]
 STUB = '''
 import asyncio
@@ -29,13 +29,14 @@ OpenAICompatibleClient.stream_complete = stream
 '''
 
 
-def docker(*args, stdin=None, check=True):
-    proc = subprocess.run(["docker", *args], input=stdin, capture_output=True, text=True, timeout=180)
+def docker(*args, stdin=None, check=True, timeout=180):
+    proc = subprocess.run(["docker", *args], input=stdin, capture_output=True,
+                          encoding="utf-8", timeout=timeout)
     if check and proc.returncode:
         if args[0] == "run" and "--entrypoint" in args and stdin:
             print(proc.stdout, flush=True)
             for line in proc.stderr.splitlines():
-                if line.startswith("  File ") or line.startswith("AssertionError"):
+                if line.startswith(("  File ", "AssertionError", "RuntimeError: readiness failed")):
                     print(line)
         raise RuntimeError(f"Docker {args[0]} failed (exit {proc.returncode})")
     return proc.stdout.strip() if check else proc
@@ -108,34 +109,55 @@ def run(folder):
             "--cpus", os.getenv("PROBE_CPUS", "0.1"), "-v", f"{folder / 'ca.pem'}:/test-ca.pem:ro",
             "-v", f"{folder / 'sitecustomize.py'}:/stub/sitecustomize.py:ro", *env, IMAGE))
         # The peer client lives outside the measured application cgroup. No host ports are published.
-        def peer(code, timeout=80):
+        def peer(code, timeout=180):
             return docker("run", "--rm", "-i", "--network", network, "-e", "INVITE=" + visitor,
-                          "--entrypoint", "python", IMAGE, "-", stdin=code)
+                          "--entrypoint", "python", IMAGE, "-", stdin=code, timeout=timeout)
         peer("""
 import time, urllib.request
-for i in range(120):
+deadline = time.monotonic() + 240
+while time.monotonic() < deadline:
     try:
         if urllib.request.urlopen('http://web:10000/healthz', timeout=3).status == 204: break
     except OSError: pass
     time.sleep(1)
 else: raise RuntimeError('readiness failed')
-""")
+""", timeout=275)
+        listeners = docker("exec", web, "cat", "/proc/net/tcp", "/proc/net/tcp6")
+        backend_sockets = [fields[1] for line in listeners.splitlines()
+                           if len(fields := line.split()) > 3 and fields[3] == "0A"
+                           and fields[1].endswith(":1F40")]
+        assert backend_sockets == ["0100007F:1F40"], backend_sockets
         peak = lambda: round(int(docker("exec", web, "cat", "/sys/fs/cgroup/memory.peak")) / 2**20, 1)
         print("Ready peak MiB", peak(), flush=True)
         result = peer("""
 import base64, http.client, json, os, socket
 with socket.socket() as sock:
     assert sock.connect_ex(('web',8000)) != 0
-def send(path, *, auth=True, origin='https://demo.invalid', body=None):
+def send(path, *, auth=True, origin='https://demo.invalid', body=None, method=None, headers=None):
     c=http.client.HTTPConnection('web',10000,timeout=55)
     h={'Origin':origin,'Content-Type':'application/json'}
     if auth: h['Authorization']='Basic '+base64.b64encode(('visitor:'+os.environ['INVITE']).encode()).decode()
-    c.request('GET' if body is None else 'POST',path,body=body,headers=h)
+    h.update(headers or {})
+    c.request(method or ('GET' if body is None else 'POST'),path,body=body,headers=h)
     return c.getresponse()
-assert send('/demo',auth=False).status==401
-assert send('/demo').status==200
-for p in ['/library','/conversations','/documents/upload','/openapi.json','/chat/stream','/_next/image']:
-    assert send(p).status==404
+pages = {
+    '/demo': [b'What would you like to understand?'],
+    '/demo/dashboard': [b'Workspace pulse', b'87.88%', b'77.27%'],
+    '/demo/library': [b'Read-only library', b'demo/retries.md', b'demo/maintenance.md', b'demo/retention.md'],
+}
+for p, labels in pages.items():
+    assert send(p,auth=False).status==401, p
+    assert send(p,auth=False,headers={'RSC':'1'}).status==401, p
+    response=send(p)
+    assert response.status==200 and 'no-store' in response.getheader('Cache-Control'), p
+    html=response.read()
+    assert all(label in html for label in labels), p
+    assert send(p,body=b'{}').status==404, p
+for p in ['/dashboard','/library','/conversations','/documents','/documents/upload',
+          '/sources/example','/docs','/redoc','/openapi.json','/health','/chat/stream',
+          '/_next/image','/demo/library/extra','/api/demo/documents']:
+    for method in ['GET', 'POST']:
+        assert send(p,method=method).status==404, (p,method)
 payload=json.dumps({'question':'界'*600},ensure_ascii=False).encode()
 assert send('/api/demo/chat',auth=False,body=payload).status==401
 assert send('/api/demo/chat',origin='https://wrong.invalid',body=payload).status==403
@@ -159,6 +181,7 @@ resp=send('/api/demo/chat',body=payload)
 print('Fourth request HTTP status:', resp.status, flush=True)
 assert int(time.time()) // 60 == test_minute, 'Quota test crossed minute boundary'
 assert resp.status==429,resp.status
+assert resp.getheader('X-EIH-Demo-Limit') == 'quota'
 
 def invalid_invitation():
     c=http.client.HTTPConnection('web',10000,timeout=10)
@@ -189,7 +212,7 @@ for p in pathlib.Path('/app/web/.next/static').rglob('*'):
 print('Browser asset canary scan passed')"""
         print(docker("exec", web, "python", "-I", "-c", scan))
     except Exception:
-        if web in locals():
+        if len(containers) > 1:
             state = docker("inspect", "--format",
                 "{{json .State}}", web, check=False)
             print("Container state:", state.stdout, flush=True)

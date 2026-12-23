@@ -13,6 +13,7 @@ type AppShellProps = {
   action: AppAction;
   children: ReactNode;
   sidebarContent?: ReactNode;
+  demoMode?: boolean;
 };
 
 const destinations = [
@@ -21,7 +22,13 @@ const destinations = [
   { href: "/library", label: "Document Library", icon: "library" },
 ] as const;
 
-function Icon({ name }: { name: (typeof destinations)[number]["icon"] }) {
+const demoDestinations = [
+  { ...destinations[0], href: "/demo/dashboard" },
+  { ...destinations[1], href: "/demo" },
+  { ...destinations[2], href: "/demo/library" },
+];
+
+export function AppIcon({ name }: { name: (typeof destinations)[number]["icon"] }) {
   if (name === "dashboard") {
     return <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="3.5" y="3.5" width="5" height="5" rx="1" /><rect x="11.5" y="3.5" width="5" height="5" rx="1" /><rect x="3.5" y="11.5" width="5" height="5" rx="1" /><rect x="11.5" y="11.5" width="5" height="5" rx="1" /></svg>;
   }
@@ -47,7 +54,7 @@ function Action({ action, mobile = false, closeNavigation }: { action: AppAction
   return <button type="button" onClick={() => { action.onClick(); if (mobile) closeNavigation(); }} className={className}><PlusIcon />{action.label}</button>;
 }
 
-export default function AppShell({ action, children, sidebarContent }: AppShellProps) {
+export default function AppShell({ action, children, sidebarContent, demoMode = false }: AppShellProps) {
   const pathname = usePathname();
   const [mobileNavigationForPath, setMobileNavigationForPath] = useState<string | null>(null);
   const mobileNavigationOpen = mobileNavigationForPath === pathname;
@@ -104,10 +111,10 @@ export default function AppShell({ action, children, sidebarContent }: AppShellP
 
   const primaryNavigation = (mobile: boolean) => (
     <nav aria-label={mobile ? "Mobile primary navigation" : "Primary navigation"} className="mt-5 space-y-1">
-      {destinations.map(({ href, label, icon }) => {
+      {(demoMode ? demoDestinations : destinations).map(({ href, label, icon }) => {
         const active = pathname === href;
         return <Link key={href} href={href} aria-current={active ? "page" : undefined} onClick={mobile ? () => closeNavigation(false) : undefined} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${active ? "bg-surface-elevated text-text-primary ring-1 ring-border" : "text-text-secondary hover:bg-surface-elevated hover:text-text-primary"}`}>
-          <Icon name={icon} /><span>{label}</span>{active && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />}
+          <AppIcon name={icon} /><span>{label}</span>{active && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />}
         </Link>;
       })}
     </nav>
@@ -129,7 +136,7 @@ export default function AppShell({ action, children, sidebarContent }: AppShellP
     </div>
     {mobileNavigationOpen && <div className="fixed inset-0 z-50 md:hidden">
       <button type="button" aria-label="Close navigation" className="absolute inset-0 bg-black/60" onClick={() => closeNavigation()} />
-      <aside id="app-mobile-navigation" role="dialog" aria-modal="true" aria-labelledby="app-mobile-navigation-title" className="relative flex h-full w-[min(22rem,85vw)] flex-col border-r border-border bg-surface p-5 shadow-xl">
+      <aside id="app-mobile-navigation" role="dialog" aria-modal="true" aria-labelledby="app-mobile-navigation-title" className="relative flex h-full w-[min(22rem,85vw)] flex-col overflow-y-auto border-r border-border bg-surface p-5 shadow-xl">
         <h2 id="app-mobile-navigation-title" className="sr-only">Navigation</h2>
         <div className="flex items-center justify-between gap-4"><Brand /><button ref={closeRef} type="button" aria-label="Close navigation" onClick={() => closeNavigation()} className="rounded-lg border border-border px-3 py-2 text-sm text-text-primary hover:bg-surface-elevated">Close</button></div>
         <Action action={action} mobile closeNavigation={() => closeNavigation()} />

@@ -8,6 +8,9 @@
 !frontend/app/layout.tsx
 !frontend/app/globals.css
 !frontend/app/demo/page.tsx
+!frontend/app/demo/layout.tsx
+!frontend/app/demo/dashboard/page.tsx
+!frontend/app/demo/library/page.tsx
 !frontend/app/api/demo/chat/route.ts
 !frontend/app/healthz/route.ts
 !frontend/lib/api.ts
@@ -29,3 +32,11 @@
 !evaluation/benchmark_publication.py
 !evaluation/provision_staging_corpus.py
 !evaluation/provenance.py
+!frontend/components/app-shell.tsx
+!frontend/components/markdown-answer.tsx
+!frontend/components/answer-export.tsx
+!frontend/lib/answer-export.ts
+!frontend/lib/source-reference.ts
+!frontend/lib/demo-corpus.ts
+!frontend/components/dashboard-summary.tsx
+!frontend/components/demo-workspace.tsx

@@ -9,6 +9,7 @@ import type { ChatResponse } from "../lib/api";
 
 type MarkdownAnswerProps = {
   answer: string;
+  disableLinks?: boolean;
   sources: ChatResponse["sources"];
   citations: ChatResponse["citations"];
   onCitationClick: (sourceId: string) => void;
@@ -127,7 +128,7 @@ function safeMarkdownHref(href: string | undefined): string | undefined {
   return undefined;
 }
 
-export default function MarkdownAnswer({ answer, sources, citations, onCitationClick }: MarkdownAnswerProps) {
+export default function MarkdownAnswer({ answer, sources, citations, onCitationClick, disableLinks = false }: MarkdownAnswerProps) {
   const sourceByIndex = new Map(sources.map((source, index) => [source.citation_index ?? index + 1, source]));
   const declaredCitations = new Set(citations);
   const citationPlugin = () => (tree: MarkdownAstNode) => {
@@ -183,7 +184,7 @@ export default function MarkdownAnswer({ answer, sources, citations, onCitationC
     th: ({ children, ...props }) => <th {...withoutMarkdownNode(props)} className="border-b border-border px-3 py-2 font-semibold text-text-primary">{withCitations(children)}</th>,
     td: ({ children, ...props }) => <td {...withoutMarkdownNode(props)} className="border-b border-border px-3 py-2 align-top text-text-secondary">{withCitations(children)}</td>,
     a: ({ href, children, ...props }) => {
-      const safeHref = safeMarkdownHref(href);
+      const safeHref = disableLinks ? undefined : safeMarkdownHref(href);
       const label = typeof children === "string" && /^\d+$/.test(children) ? <>[{children}]</> : children;
       return safeHref
         ? <a {...withoutMarkdownNode(props)} href={safeHref} rel="noreferrer noopener" className="text-accent underline underline-offset-2 hover:text-accent-soft">{label}</a>

@@ -106,7 +106,8 @@ class DemoGate:
         elif (scope["method"], scope["path"]) != ("POST", "/chat/stream"):
             response = JSONResponse({"detail": "Unavailable"}, status_code=404)
         elif self.busy:
-            response = JSONResponse({"detail": "Busy"}, status_code=429)
+            response = JSONResponse({"detail": "Busy"}, status_code=429,
+                                    headers={"X-EIH-Demo-Limit": "busy"})
         else:
             self.busy = True
             try:
@@ -149,7 +150,8 @@ async def chat(request: Request):
     except Exception:
         raise HTTPException(503, "Demo budget unavailable") from None
     if not granted:
-        raise HTTPException(429, "Demo request allowance exhausted")
+        raise HTTPException(429, "Demo request allowance exhausted",
+                            headers={"X-EIH-Demo-Limit": "quota"})
 
     async def events():
         started = time.monotonic()

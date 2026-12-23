@@ -42,7 +42,15 @@ export async function POST(request: Request) {
     });
     if (!upstream.ok || !upstream.headers.get("content-type")?.startsWith("text/event-stream")) {
       await upstream.body?.cancel();
-      return new Response(null, { status: [408, 413, 422, 429, 503].includes(upstream.status) ? upstream.status : 502 });
+      const limit = upstream.headers.get("X-EIH-Demo-Limit");
+      const headers = new Headers({ "Cache-Control": "private, no-store" });
+      if (upstream.status === 429 && (limit === "busy" || limit === "quota")) {
+        headers.set("X-EIH-Demo-Limit", limit);
+      }
+      return new Response(null, {
+        status: [408, 413, 422, 429, 503].includes(upstream.status) ? upstream.status : 502,
+        headers,
+      });
     }
     return new Response(upstream.body, { headers: {
       "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform",
