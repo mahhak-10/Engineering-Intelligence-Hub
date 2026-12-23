@@ -17,6 +17,7 @@ import type { ChatSource } from "../lib/api";
 type AnswerExportProps = {
   messageId: string;
   input: AnswerExportInput;
+  inertMarkdownAnswer?: boolean;
 };
 
 type Feedback = "copied" | "copy-failed" | "download-started" | "download-failed" | null;
@@ -36,7 +37,7 @@ function downloadText(content: string, filename: string, mimeType: string): void
   }
 }
 
-export default function AnswerExport({ messageId, input }: AnswerExportProps) {
+export default function AnswerExport({ messageId, input, inertMarkdownAnswer = false }: AnswerExportProps) {
   const eligibility = validateExportEligibility(input);
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<Required<AnswerExportOptions>>(DEFAULT_ANSWER_EXPORT_OPTIONS);
@@ -75,7 +76,7 @@ export default function AnswerExport({ messageId, input }: AnswerExportProps) {
   };
 
   const content = (format: "markdown" | "plain-text") => format === "markdown"
-    ? formatAnswerAsMarkdown(input, options)
+    ? formatAnswerAsMarkdown(input, options, inertMarkdownAnswer)
     : formatAnswerAsPlainText(input, options);
   const classification = classifySources(input);
   const filterRecord = input.filters && typeof input.filters === "object" && !Array.isArray(input.filters)

@@ -292,14 +292,21 @@ export const chat = (request: ChatRequest) =>
     return { ...normalized, answer: payload.answer };
   });
 
+export class ChatStreamHttpError extends Error {
+  constructor(public readonly status: number, public readonly demoLimit: string | null) {
+    super(`Chat stream failed (${status}).`);
+  }
+}
+
 export async function streamChat(
   request: ChatRequest,
   signal: AbortSignal,
   onAnswer: (answer: string) => void,
+  endpoint = `${API_URL}/chat/stream`,
 ): Promise<ChatResponse> {
   let response: Response;
   try {
-    response = await fetch(`${API_URL}/chat/stream`, {
+    response = await fetch(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request), signal,
     });
@@ -307,7 +314,9 @@ export async function streamChat(
     if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
     throw new Error("Could not reach the Engineering Intelligence API.");
   }
-  if (!response.ok || !response.body) throw new Error(`Chat stream failed (${response.status}).`);
+  if (!response.ok || !response.body) {
+    throw new ChatStreamHttpError(response.status, response.headers.get("X-EIH-Demo-Limit"));
+  }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

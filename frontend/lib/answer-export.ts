@@ -201,15 +201,18 @@ function prepare(input: AnswerExportInput, options?: AnswerExportOptions) {
   return { answer: input.answer as string, question: isNonEmptyString(input.question) ? literal(input.question) : "Original question unavailable", context: context(input), status: evidenceStatus(input.insufficientEvidence), limitations: limitations(input, classification, resolvedOptions), classification, options: resolvedOptions };
 }
 
-export function formatAnswerAsMarkdown(input: AnswerExportInput, options?: AnswerExportOptions): string {
+export function formatAnswerAsMarkdown(input: AnswerExportInput, options?: AnswerExportOptions, inertAnswer = false): string {
   const prepared = prepare(input, options);
+  const answer = inertAnswer
+    ? prepared.answer.split(/\r\n?|\n/).map(line => `    ${line}`).join("\n")
+    : prepared.answer;
   const sections = [
     "# Engineering Research Answer",
     `## Question\n\n${prepared.question}`,
     prepared.options.includeResearchContext ? `## Research context\n\nRetrieval mode: ${prepared.context.mode}\nScope: ${prepared.context.scope}` : null,
     `## Evidence status\n\nStatus: ${prepared.status}${prepared.limitations.length ? `\n\nLimitations:\n${prepared.limitations.map((item) => `- ${item}`).join("\n")}` : ""}`,
     ...sourceSections(input, prepared.classification, prepared.options, true),
-    `## Answer\n\n${prepared.answer}`,
+    `## Answer\n\n${answer}`,
   ].filter((section): section is string => section !== null);
   return `${sections.join("\n\n")}\n`;
 }

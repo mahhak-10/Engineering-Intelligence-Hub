@@ -11,7 +11,8 @@ from dotenv import load_dotenv
 
 from evaluation.staging import validate_runtime_database_url
 
-load_dotenv()
+if os.getenv("EIH_DEMO_MODE") != "1":
+    load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CA_CERT = PROJECT_ROOT / "certs" / "supabase-ca.crt"
@@ -46,8 +47,9 @@ class StagingDatabaseConnection:
         return getattr(self._connection, name)
 
 
-def _create_connection():
-    database_url = os.getenv("DATABASE_URL")
+def _create_connection(database_url=None):
+    if database_url is None:
+        database_url = os.getenv("DATABASE_URL")
 
     if not database_url:
         raise RuntimeError("DATABASE_URL is not configured")
@@ -55,15 +57,16 @@ def _create_connection():
     staging_mode = os.getenv("EIH_STAGING_MODE") == "1"
     staging_target = validate_runtime_database_url(database_url) if staging_mode else None
 
-    if not CA_CERT.is_file():
+    ca_file = Path(os.environ.get("EIH_DB_CA_PATH", CA_CERT))
+    if not ca_file.is_file():
         raise FileNotFoundError(
-            f"Supabase CA certificate not found: {CA_CERT}"
+            f"Database CA certificate not found: {ca_file}"
         )
 
     url = urlparse(database_url)
 
     ssl_context = ssl.create_default_context(
-        cafile=str(CA_CERT)
+        cafile=str(ca_file)
     )
     ssl_context.check_hostname = True
     ssl_context.verify_mode = ssl.CERT_REQUIRED

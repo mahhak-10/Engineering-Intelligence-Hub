@@ -1,6 +1,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -10,9 +11,8 @@ class EmbeddingCache:
     def __init__(self):
         project_root = Path(__file__).resolve().parents[1]
         data_dir = project_root / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-
-        self.db_path = data_dir / "embedding_cache.db"
+        self.db_path = Path(os.environ.get("EIH_CACHE_PATH", data_dir / "embedding_cache.db"))
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self.conn = sqlite3.connect(
             str(self.db_path),

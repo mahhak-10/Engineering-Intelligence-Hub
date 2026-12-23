@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from typing import Protocol, AsyncIterator
 
@@ -38,7 +39,9 @@ class LLMClient(Protocol):
 class OpenAICompatibleClient:
     """Small OpenAI-compatible chat client, configurable for hosted/local APIs."""
 
-    def __init__(self, async_transport=None):
+    max_completion_tokens = None
+
+    def __init__(self, async_transport=None, *, demo=False):
         self.api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
         self.base_url = os.getenv(
             "LLM_BASE_URL", "https://api.openai.com/v1"
@@ -50,6 +53,14 @@ class OpenAICompatibleClient:
         )
         self.max_retries = 1
         self.async_transport = async_transport
+        if demo:
+            if (self.base_url != "https://api.groq.com/openai/v1"
+                    or self.model_name != "openai/gpt-oss-20b" or not os.getenv("LLM_API_KEY")):
+                raise LLMNotConfigured("Demo provider configuration is invalid")
+            self.max_retries = 0
+            self.max_completion_tokens = 512
+            self.timeout_seconds = 12
+            self.stream_total_timeout_seconds = 30
         if not self.api_key:
             raise LLMNotConfigured("LLM_API_KEY is not configured")
 
@@ -61,6 +72,8 @@ class OpenAICompatibleClient:
             "response_format": {"type": "json_object"},
         }
         last_error = None
+        if self.max_completion_tokens is not None:
+            payload["max_completion_tokens"] = self.max_completion_tokens
         for attempt in range(self.max_retries + 1):
             try:
                 response = httpx.post(
@@ -88,6 +101,8 @@ class OpenAICompatibleClient:
             "response_format": {"type": "json_object"},
             "stream": True,
         }
+        if self.max_completion_tokens is not None:
+            payload["max_completion_tokens"] = self.max_completion_tokens
         deadline = _monotonic() + self.stream_total_timeout_seconds
 
         def remaining_time():
@@ -364,3 +379,41 @@ def guarded_answer(answer: ChatAnswer, source_count: int) -> ChatAnswer:
         "citations": list(dict.fromkeys(valid)),
         "insufficient_evidence": answer.insufficient_evidence or invalid_was_returned,
     })
+
+
+def _partial_json_answer(raw, already_emitted=""):
+    """Decode the available prefix of the JSON answer string while it streams."""
+    marker = re.search(r'"answer"\s*:\s*"', raw)
+    if not marker:
+        return already_emitted
+    start = marker.end()
+    escaped = False
+    end = len(raw)
+    closed = False
+    for index in range(start, len(raw)):
+        character = raw[index]
+        if escaped:
+            escaped = False
+        elif character == "\\":
+            escaped = True
+        elif character == '"':
+            end = index
+            closed = True
+            break
+    encoded = raw[start:end]
+    if not closed and encoded.endswith("\\"):
+        encoded = encoded[:-1]
+    decoded = None
+    for cut in range(len(encoded), max(-1, len(encoded) - 7), -1):
+        try:
+            decoded = json.loads('"' + encoded[:cut] + '"')
+            break
+        except json.JSONDecodeError:
+            continue
+    if isinstance(decoded, str) and decoded.startswith(already_emitted):
+        return decoded
+    return already_emitted
+
+
+def _sse(event, payload):
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"

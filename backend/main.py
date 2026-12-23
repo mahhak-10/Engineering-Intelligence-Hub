@@ -2,7 +2,6 @@
 import logging
 import json
 import os
-import re
 import asyncio
 import time
 from contextlib import asynccontextmanager
@@ -16,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.cors import CORSMiddleware
 
 from backend.chat import (
+    _partial_json_answer,
+    _sse,
     ChatAnswer,
     LLMError,
     LLMNotConfigured,
@@ -50,6 +51,8 @@ embedding_client = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global embedding_client
+    if os.getenv("EIH_DEMO_MODE") == "1":
+        raise RuntimeError("Hosted demo requires backend.demo:app")
 
     logger.info("Loading ONNX embedding model...")
     embedding_client = EmbeddingClient()
@@ -514,44 +517,6 @@ def chat(request: ChatRequest):
     except Exception as exc:
         logger.exception("Chat request failed")
         raise HTTPException(status_code=500, detail="Chat request failed") from exc
-
-
-def _partial_json_answer(raw, already_emitted=""):
-    """Decode the available prefix of the JSON answer string while it streams."""
-    marker = re.search(r'"answer"\s*:\s*"', raw)
-    if not marker:
-        return already_emitted
-    start = marker.end()
-    escaped = False
-    end = len(raw)
-    closed = False
-    for index in range(start, len(raw)):
-        character = raw[index]
-        if escaped:
-            escaped = False
-        elif character == "\\":
-            escaped = True
-        elif character == '"':
-            end = index
-            closed = True
-            break
-    encoded = raw[start:end]
-    if not closed and encoded.endswith("\\"):
-        encoded = encoded[:-1]
-    decoded = None
-    for cut in range(len(encoded), max(-1, len(encoded) - 7), -1):
-        try:
-            decoded = json.loads('"' + encoded[:cut] + '"')
-            break
-        except json.JSONDecodeError:
-            continue
-    if isinstance(decoded, str) and decoded.startswith(already_emitted):
-        return decoded
-    return already_emitted
-
-
-def _sse(event, payload):
-    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 @app.post("/chat/stream")

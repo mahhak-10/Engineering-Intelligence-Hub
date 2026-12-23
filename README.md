@@ -2,6 +2,8 @@
 
 A local research prototype for searching engineering documentation, source code, and incident reports. The web app supports document uploads, search, and streamed answers with source citations. The isolated benchmark uses a frozen corpus and a separate PostgreSQL deployment.
 
+The [invitation-only portfolio deployment runbook](deploy/demo/README.md) describes a separate stateless demo using three fictional passages. Its public-launch gates include Python security support and hosted memory validation.
+
 ## Architecture
 
 ```text
