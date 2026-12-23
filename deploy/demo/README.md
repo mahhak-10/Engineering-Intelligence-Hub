@@ -66,3 +66,74 @@ References:
 This is not a zero-vulnerability claim. Medium and low severity
 OS findings remain. Reassess on every image or dependency update.
 The actual hosted image must also be verified before sharing invites.
+
+
+## Final runtime exposure review (2026-12-24)
+
+Docker Scout local image inventory:
+- 35 findings across 13 packages.
+- 2 critical, 1 high, 5 medium, 27 low.
+- Critical/high module-absence assessment remains unchanged.
+
+Four medium Perl findings affect File::Path:
+CVE-2026-139841, CVE-2026-139842,
+CVE-2026-139843 and CVE-2026-139845.
+
+File::Path 2.18 is installed.
+GNU tar also has medium finding CVE-2025-45582.
+Scout reported no fixed versions for these findings.
+
+Source inspection found no matching direct shell execution
+or archive extraction operations in the searched application
+paths. The demo accepts bounded text questions, not archives
+or filesystem paths.
+
+The runtime uses non-root UID/GID 65534.
+Direct exposure appears limited, but the findings remain
+unpatched and indirect dependency exposure is not excluded.
+
+The current Debian Trixie runtime is retained.
+Do not interpret this assessment as vulnerability-free.
+Low severity findings require further review.
+The exact hosted image has not been independently scanned.
+
+
+## Hosted validation results (2026-12-24)
+
+Deployment: https://eih-portfolio.onrender.com/demo
+Application deployment commit: 56eac31
+Hosting: Render Free, Neon Free and Groq Free.
+
+Verified controls and functionality:
+- Hosted HTTPS application startup.
+- Public health endpoint returned HTTP 204.
+- Unauthenticated demo and chat requests returned HTTP 401.
+- Authenticated prohibited backend routes returned HTTP 404.
+- External TCP connection to port 8000 failed.
+- FastAPI bound exclusively to 127.0.0.1:8000.
+- Cross-origin rejection reported successful.
+- Old invitation password rejected after credential rotation.
+- New invitation password accepted.
+- Live retrieval and answer generation succeeded.
+- Insufficient-evidence handling succeeded on a test question.
+- Hosted rate-limit rejection returned HTTP 429.
+- Browser received SSE events.
+- Database budget row contained 12 daily reservations
+  after the password redeployment.
+- No unexpected crashes visible in inspected hosting logs.
+
+Residual limitations:
+- Exact hosted image not independently scanned.
+- Local image has 35 reported vulnerability findings.
+- All 27 low-severity findings inventoried across 13 packages.
+- Individual low-severity exploitability reviews remain open.
+- Scout reported no fixed versions for the residual findings.
+- Hosted CPU and memory metrics unavailable on the free plan.
+- Incremental token delivery not conclusively verified.
+- End-to-end cancellation remains inconclusive.
+- Daily quota exhaustion boundary not tested.
+
+Retain invitation-only access, monitor supported security
+updates and reassess before expanding access.
+Target hosting cost: zero, subject to provider free-tier limits.
+This deployment is not claimed to be vulnerability-free.
